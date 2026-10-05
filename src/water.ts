@@ -93,11 +93,28 @@ export function createWater(): THREE.Mesh {
     ).r.mul(16).sub(8).negate()
   )();
 
-  // gentle swell, flattened near the shore
-  const swell = sin(positionWorld.x.mul(0.35).add(uTime.mul(1.3))).mul(0.5)
-    .add(cos(positionWorld.z.mul(0.3).add(uTime.mul(1.7))).mul(0.5));
+  // traveling waves rolling in from all directions toward the island
+  const s0 = positionLocal.xz.length().add(0.001);
+  const nx = positionLocal.x.div(s0);
+  const nz = positionLocal.z.div(s0);
+  const dirJit1 = nx.mul(2.0).add(nz.mul(1.2));
+  const dirJit2 = nx.mul(-1.4).add(nz.mul(2.3));
+  const dirJit3 = nx.mul(3.1).add(nz.mul(-2.2));
+  const ph1 = s0.mul(0.24).sub(uTime.mul(1.15)).add(dirJit1);
+  const ph2 = s0.mul(0.48).sub(uTime.mul(1.7)).add(dirJit2);
+  const ph3 = s0.mul(0.8).sub(uTime.mul(2.3)).add(dirJit3);
+
+  // deep water: gentle swell; shallow: shoaling growth + chop
+  const shallowF = smoothstep(0.6, 4.0, bedDepthLocal).oneMinus();
+  let waveH = sin(ph1).mul(1.0)
+    .add(sin(ph2).mul(0.5))
+    .add(sin(ph3).mul(0.22).mul(shallowF.mul(0.8).add(0.2)));
+  waveH = waveH.add(sin(ph1.mul(2.0)).mul(0.2).mul(shallowF));
+  const amp = shallowF.mul(0.7).add(1.0).mul(0.3);
+  // damp right at the sandline
+  const beachMask = smoothstep(-0.12, 0.02, bedDepthLocal);
   mat.positionNode = positionLocal.add(
-    vec3(0, swell.mul(0.08).mul(smoothstep(0, 1.2, bedDepthLocal)), 0)
+    vec3(0, waveH.mul(amp).mul(beachMask), 0)
   );
 
   mat.colorNode = Fn(() => {
@@ -155,8 +172,12 @@ export function createWater(): THREE.Mesh {
         .mul(smoothstep(0.3, 0.9, w))
     );
 
-    // foam fronts marching toward shallow
-    const p = w.mul(4.6).sub(uTime.mul(0.07)).add(vnoise(q.mul(4)).sub(0.5).mul(0.6));
+    // foam fronts marching with the actual wave crests
+    const sW = positionWorld.xz.length().add(0.001);
+    const nwx = positionWorld.x.div(sW);
+    const nwz = positionWorld.z.div(sW);
+    const wph = sW.mul(0.24).sub(uTime.mul(1.15)).add(nwx.mul(2.0)).add(nwz.mul(1.2));
+    const p = wph.div(6.2831).add(vnoise(q.mul(4)).sub(0.5).mul(0.6));
     const fi = fract(p);
     const band = smoothstep(0, 0.05, fi).mul(smoothstep(0.05, 0.34, fi).oneMinus());
     const on = smoothstep(0.08, 0.35, w).mul(smoothstep(0.92, 1.0, w).oneMinus());
@@ -178,16 +199,23 @@ export function createWater(): THREE.Mesh {
       .mul(smoothstep(0, 0.3, band.add(0.15)))
       .mul(smoothstep(0.2, 0.7, w).oneMinus());
 
+    // swash: crest brightening pulsing up to the waterline
+    const crest = smoothstep(0.7, 0.98, sin(wph));
+    const swashMask = smoothstep(0.0, 0.9, d).oneMinus().mul(smoothstep(-0.55, 0.0, d));
+    foam = foam.add(crest.mul(swashMask).mul(0.75));
+
     const foamMask = clamp(foam.add(sp), 0, 1);
     col = mix(col, vec3(1, 1, 1), foamMask);
 
     let alpha = mix(0.75, 0.98, smoothstep(0, 2, d));
     alpha = mix(alpha, 1.0, foamMask);
+    // thin out right at the waterline
+    alpha = alpha.mul(smoothstep(0.0, 0.35, d).mul(0.5).add(0.5));
 
     return vec4(col, alpha);
   })();
 
-  const geo = new THREE.PlaneGeometry(520, 520, 64, 64);
+  const geo = new THREE.PlaneGeometry(520, 520, 160, 160);
   geo.rotateX(-Math.PI / 2);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.userData.uTime = uTime;
