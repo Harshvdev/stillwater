@@ -55,6 +55,79 @@ function terrainColor(h: number, x: number, z: number): THREE.Color {
   return new THREE.Color(0xcbb98d).multiplyScalar(Math.max(0.55, 1 + h * 0.06));
 }
 
+// --- procedural grass texture ported from references/island.html ---
+const hs = (i: number, j: number, s = 0): number => {
+  const x = Math.sin(i * 127.1 + j * 311.7 + s * 74.7) * 43758.5453;
+  return x - Math.floor(x);
+};
+const vn = (x: number, y: number, s = 0): number => {
+  const i = Math.floor(x), j = Math.floor(y);
+  let fx = x - i, fy = y - j;
+  fx *= fx * (3 - 2 * fx);
+  fy *= fy * (3 - 2 * fy);
+  const a = hs(i, j, s), b = hs(i + 1, j, s), c = hs(i, j + 1, s), d = hs(i + 1, j + 1, s);
+  return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+};
+
+// reference samples i,j in [0,528) over 22 world units; convert to world units
+const PX = 528 / 22;
+function grassColor(x: number, z: number): [number, number, number] {
+  const i = (x + 130) * PX, j = (z + 130) * PX;
+  const ci = Math.floor(i / 2), cj = Math.floor(j / 2);
+  const r = hs(ci, cj, 5);
+  const n1 = vn(i * 0.012, j * 0.012);
+  const n2 = vn(i * 0.06, j * 0.06, 2);
+  const n3 = vn(i * 0.2, j * 0.2, 4);
+  let g: [number, number, number] = [116 + 34 * n1 + (r - .5) * 8, 172 + 34 * n1 + (r - .5) * 10 + 4 * (n3 - .5), 62 + 14 * n2 + (r - .5) * 3];
+  g[0] -= 6 * (n2 - .5);
+  g[1] -= 9 * (n2 - .5);
+  const ck = ((Math.floor(i / 24) + Math.floor(j / 24)) % 2) ? -2 : 2;
+  g = [g[0] + ck, g[1] + ck, g[2] + ck];
+  const dry = vn(i * 0.009 + 9, j * 0.009, 3);
+  if (dry > 0.62) { const k = Math.min(1, (dry - 0.62) * 4); g[0] += 36 * k; g[1] += 2 * k; g[2] -= 2 * k; }
+  const dk = vn(i * 0.015, j * 0.015, 8);
+  if (dk < 0.38) { g[0] -= 12; g[1] -= 18; g[2] -= 4; }
+  if (r > 0.93) { g[0] += 22; g[1] += 28; g[2] += 4; } else if (r < 0.07) { g[0] -= 22; g[1] -= 28; g[2] -= 6; }
+  const f = hs(ci, cj, 11);
+  if (f > 0.9988) return [246, 244, 232];
+  if (f > 0.9978) return [232, 176, 40];
+  return [Math.max(0, Math.min(255, g[0])), Math.max(0, Math.min(255, g[1])), Math.max(0, Math.min(255, g[2]))];
+}
+
+function createTerrainTexture(): THREE.CanvasTexture {
+  const W = 2048, H = 2048;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d')!;
+  const id = ctx.createImageData(W, H);
+  for (let j = 0; j < H; j++) {
+    for (let i = 0; i < W; i++) {
+      const x = (i / (W - 1)) * 260 - 130;
+      const z = (j / (H - 1)) * 260 - 130;
+      const h = groundHeight(x, z);
+      const k = (j * W + i) * 4;
+      if (h > 1.15) {
+        const g = grassColor(x, z);
+        id.data[k] = g[0]; id.data[k + 1] = g[1]; id.data[k + 2] = g[2];
+      } else {
+        const c = terrainColor(h, x, z);
+        id.data[k] = Math.round(Math.pow(c.r, 1 / 2.2) * 255);
+        id.data[k + 1] = Math.round(Math.pow(c.g, 1 / 2.2) * 255);
+        id.data[k + 2] = Math.round(Math.pow(c.b, 1 / 2.2) * 255);
+      }
+      id.data[k + 3] = 255;
+    }
+  }
+  ctx.putImageData(id, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export function createIsland(): THREE.Mesh {
   const size = 260;
   const segs = 160;
@@ -62,20 +135,13 @@ export function createIsland(): THREE.Mesh {
   geo.rotateX(-Math.PI / 2);
 
   const pos = geo.attributes.position;
-  const colors = new Float32Array(pos.count * 3);
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
-    const h = groundHeight(x, z);
-    pos.setY(i, h);
-    const c = terrainColor(h, x, z);
-    colors[i * 3] = c.r;
-    colors[i * 3 + 1] = c.g;
-    colors[i * 3 + 2] = c.b;
+    pos.setY(i, groundHeight(x, z));
   }
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
 
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 1 });
+  const mat = new THREE.MeshStandardMaterial({ map: createTerrainTexture(), flatShading: true, roughness: 1 });
   return new THREE.Mesh(geo, mat);
 }
