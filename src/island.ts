@@ -17,17 +17,25 @@ function smooth(a: number, b: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+const WIDTH_SCALE = 1.3;
+
 // world height of the terrain (island + seabed) at x,z
 export function groundHeight(x: number, z: number): number {
-  const r = Math.hypot(x, z);
-  const theta = Math.atan2(z, x);
+  const sz = z / WIDTH_SCALE;
+  const r = Math.hypot(x, sz);
+  const theta = Math.atan2(sz, x);
   const d = r / coastRadius(theta);
 
-  const grass = 2.6 - 0.9 * smooth(0.0, 0.6, d); // 2.6 -> 1.7
-  const sand = 1.7 - 1.35 * smooth(0.6, 1.0, d); // 1.7 -> 0.35
+  // wavy grass/sand boundary so the shoreline isn't a perfect ring;
+  // extra-thin sand toward the screen's top/left (theta near PI)
+  const topLeft = Math.max(0, Math.cos(theta - Math.PI));
+  const dStart = 0.86 + 0.05 * Math.sin(theta * 3 + 1.7) + 0.03 * Math.sin(theta * 7 + 0.4) + 0.09 * topLeft * topLeft;
+
+  const grass = 2.6 - 0.9 * smooth(0.0, dStart * 0.75, d); // 2.6 -> 1.7
+  const sand = 1.7 - 1.35 * smooth(dStart, 1.0, d); // 1.7 -> 0.35
   const seabed = 0.35 - 7.5 * smooth(1.0, 1.8, d); // 0.35 -> -7.15
 
-  if (d < 0.6) return grass;
+  if (d < dStart * 0.75) return grass;
   if (d < 1.0) return sand;
   return seabed;
 }
