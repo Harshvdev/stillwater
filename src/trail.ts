@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { groundHeight } from './island';
+import { surfaceHeight } from './island';
 
 const LIFE = 6.0; // seconds a mark stays visible
 const WIDTH = 0.9; // capsule diameter
@@ -26,7 +26,9 @@ geo.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(TH
 geo.setAttribute('color', new THREE.BufferAttribute(colors, 3).setUsage(THREE.DynamicDrawUsage));
 geo.setIndex(new THREE.BufferAttribute(indices, 1).setUsage(THREE.DynamicDrawUsage));
 
-// multiply blending: vertex color darkens the sand; white (fade 0) leaves terrain unchanged
+// multiply blending: the vertex color darkens the sand, and fading the color
+// back toward white makes an old mark disappear without touching alpha
+// (WebGPURenderer does not render RGBA vertex colors reliably here).
 const mat = new THREE.MeshBasicMaterial({
   vertexColors: true,
   blending: THREE.MultiplyBlending,
@@ -44,7 +46,7 @@ export function createTrail(): THREE.Mesh {
 }
 
 function onSand(x: number, z: number): boolean {
-  const h = groundHeight(x, z);
+  const h = surfaceHeight(x, z);
   return h > 0.15 && h <= 1.15;
 }
 
@@ -81,14 +83,14 @@ export function updateTrail(playerPos: THREE.Vector3, dt: number): void {
     dir.normalize();
     const px = -dir.y, pz = dir.x;
     const fade = p.brk ? 0 : Math.max(0, 1 - p.age / LIFE);
-    const cr = 1 - 0.38 * fade;
-    const cg = 1 - 0.48 * fade;
-    const cb = 1 - 0.62 * fade;
+    const cr = 1 - 0.48 * fade;
+    const cg = 1 - 0.62 * fade;
+    const cb = 1 - 0.8 * fade;
     for (const s of [-1, 1]) {
       const wx = p.x + px * (WIDTH / 2) * s;
       const wz = p.z + pz * (WIDTH / 2) * s;
       positions[vi * 3] = wx;
-      positions[vi * 3 + 1] = groundHeight(wx, wz) + 0.03;
+      positions[vi * 3 + 1] = surfaceHeight(wx, wz) + 0.08;
       positions[vi * 3 + 2] = wz;
       colors[vi * 3] = cr;
       colors[vi * 3 + 1] = cg;

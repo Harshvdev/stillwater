@@ -44,6 +44,31 @@ export function isUnderwater(x: number, z: number): boolean {
   return groundHeight(x, z) < 0;
 }
 
+// Match the rendered island triangles at runtime.
+// createIsland() builds a 160x160 grid from groundHeight(); this interpolates
+// the same two triangles so walking/trailing uses the visible surface height.
+export function surfaceHeight(x: number, z: number): number {
+  const size = 260;
+  const segs = 160;
+  const cell = size / segs;
+  const fx = (x + size / 2) / cell;
+  const fz = (z + size / 2) / cell;
+  const ix = Math.max(0, Math.min(segs - 1, Math.floor(fx)));
+  const iz = Math.max(0, Math.min(segs - 1, Math.floor(fz)));
+  const u = Math.max(0, Math.min(1, fx - ix));
+  const v = Math.max(0, Math.min(1, fz - iz));
+  const x0 = ix * cell - size / 2;
+  const z0 = iz * cell - size / 2;
+  const h00 = groundHeight(x0, z0);
+  const h10 = groundHeight(x0 + cell, z0);
+  const h01 = groundHeight(x0, z0 + cell);
+  const h11 = groundHeight(x0 + cell, z0 + cell);
+  if (u + v <= 1) {
+    return h00 * (1 - u - v) + h10 * u + h01 * v;
+  }
+  return h10 * (1 - v) + h01 * (1 - u) + h11 * (u + v - 1);
+}
+
 function terrainColor(h: number, x: number, z: number): THREE.Color {
   const patch = 0.9 + 0.2 * Math.abs(Math.sin(x * 0.175 + z * 0.25) * Math.cos(x * 0.1 - z * 0.15));
   if (h > 1.15) {
