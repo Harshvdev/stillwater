@@ -3,6 +3,7 @@ import { WebGPURenderer } from 'three/webgpu';
 import { createIsland } from './island';
 import { createWater, updateWater } from './water';
 import { createPlayer, updatePlayer } from './player';
+import { createTrail, updateTrail } from './trail';
 import { initInput } from './input';
 import { createCamera, updateCamera, resizeCamera } from './camera';
 
@@ -24,7 +25,6 @@ async function main() {
   scene.fog = new THREE.Fog(0x1a6fa8, 140, 320);
 
   const camera = createCamera();
-  (window as any).__camera = camera;
   const renderer = await makeRenderer();
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -40,12 +40,13 @@ async function main() {
 
   const water = createWater();
   scene.add(water);
-  (window as any).__water = water;
 
   const player = createPlayer();
   player.position.set(0, 2.6, 0);
   scene.add(player);
-  (window as unknown as { __player: THREE.Group }).__player = player;
+
+  const trail = createTrail();
+  scene.add(trail);
 
   initInput();
 
@@ -59,6 +60,7 @@ async function main() {
     const dt = Math.min(clock.getDelta(), 0.05);
     const t = clock.elapsedTime;
     updatePlayer(player, dt);
+    updateTrail(player.position, dt);
     updateWater(water, t);
     updateCamera(camera, player.position);
     renderer.render(scene, camera);
