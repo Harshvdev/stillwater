@@ -19,6 +19,15 @@ function smooth(a: number, b: number, x: number): number {
 
 const WIDTH_SCALE = 1.3;
 
+// island grid: 260 units across. TERRAIN_SEGS sets the quad size, which bounds
+// how finely the sand can be deformed (260/384 = 0.68 units per quad).
+export const TERRAIN_SIZE = 260;
+export const TERRAIN_SEGS = 384;
+
+// one grain tile covers 2 world units, so the tile repeats across the island
+const GRAIN_TILE_UNITS = 2;
+const GRAIN_TILE_COUNT = TERRAIN_SIZE / GRAIN_TILE_UNITS;
+
 // world height of the terrain (island + seabed) at x,z
 export function groundHeight(x: number, z: number): number {
   const sz = z / WIDTH_SCALE;
@@ -44,25 +53,41 @@ export function isUnderwater(x: number, z: number): boolean {
   return groundHeight(x, z) < 0;
 }
 
+// the sand band the terrain texture paints; the deformation uses the same test
+export function isSand(x: number, z: number): boolean {
+  const h = groundHeight(x, z);
+  return h > 0.15 && h <= 1.15;
+}
+
+// sand deformation registers a sampler here so surfaceHeight() can include it
+type DisplacementSampler = (x: number, z: number) => number;
+let displacementSampler: DisplacementSampler = () => 0;
+
+export function setDisplacementSampler(fn: DisplacementSampler): void {
+  displacementSampler = fn;
+}
+
+function cornerHeight(x: number, z: number): number {
+  return groundHeight(x, z) + displacementSampler(x, z);
+}
+
 // Match the rendered island triangles at runtime.
-// createIsland() builds a 160x160 grid from groundHeight(); this interpolates
-// the same two triangles so walking/trailing uses the visible surface height.
+// createIsland() builds a TERRAIN_SEGS grid from cornerHeight(); this
+// interpolates the same two triangles, so walking uses the visible surface.
 export function surfaceHeight(x: number, z: number): number {
-  const size = 260;
-  const segs = 160;
-  const cell = size / segs;
-  const fx = (x + size / 2) / cell;
-  const fz = (z + size / 2) / cell;
-  const ix = Math.max(0, Math.min(segs - 1, Math.floor(fx)));
-  const iz = Math.max(0, Math.min(segs - 1, Math.floor(fz)));
+  const cell = TERRAIN_SIZE / TERRAIN_SEGS;
+  const fx = (x + TERRAIN_SIZE / 2) / cell;
+  const fz = (z + TERRAIN_SIZE / 2) / cell;
+  const ix = Math.max(0, Math.min(TERRAIN_SEGS - 1, Math.floor(fx)));
+  const iz = Math.max(0, Math.min(TERRAIN_SEGS - 1, Math.floor(fz)));
   const u = Math.max(0, Math.min(1, fx - ix));
   const v = Math.max(0, Math.min(1, fz - iz));
-  const x0 = ix * cell - size / 2;
-  const z0 = iz * cell - size / 2;
-  const h00 = groundHeight(x0, z0);
-  const h10 = groundHeight(x0 + cell, z0);
-  const h01 = groundHeight(x0, z0 + cell);
-  const h11 = groundHeight(x0 + cell, z0 + cell);
+  const x0 = ix * cell - TERRAIN_SIZE / 2;
+  const z0 = iz * cell - TERRAIN_SIZE / 2;
+  const h00 = cornerHeight(x0, z0);
+  const h10 = cornerHeight(x0 + cell, z0);
+  const h01 = cornerHeight(x0, z0 + cell);
+  const h11 = cornerHeight(x0 + cell, z0 + cell);
   if (u + v <= 1) {
     return h00 * (1 - u - v) + h10 * u + h01 * v;
   }
@@ -157,8 +182,8 @@ function createTerrainTexture(): THREE.CanvasTexture {
   const id = ctx.createImageData(W, H);
   for (let j = 0; j < H; j++) {
     for (let i = 0; i < W; i++) {
-      const x = (i / (W - 1)) * 260 - 130;
-      const z = (j / (H - 1)) * 260 - 130;
+      const x = (i / (W - 1)) * TERRAIN_SIZE - TERRAIN_SIZE / 2;
+      const z = (j / (H - 1)) * TERRAIN_SIZE - TERRAIN_SIZE / 2;
       const h = groundHeight(x, z);
       const k = (j * W + i) * 4;
       if (h > 1.15) {
@@ -185,20 +210,92 @@ function createTerrainTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+// value noise that wraps exactly at `period` lattice cells, so the tile repeats seamlessly
+function tileNoise(x: number, y: number, period: number, s: number): number {
+  const i = Math.floor(x);
+  const j = Math.floor(y);
+  let fx = x - i;
+  let fy = y - j;
+  fx *= fx * (3 - 2 * fx);
+  fy *= fy * (3 - 2 * fy);
+  const w = (v: number) => ((v % period) + period) % period;
+  const a = hs(w(i), w(j), s);
+  const b = hs(w(i + 1), w(j), s);
+  const c = hs(w(i), w(j + 1), s);
+  const d = hs(w(i + 1), w(j + 1), s);
+  return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+}
+
+// fine grain + micro-ripple relief. The baked albedo only varies colour, so
+// without this the surface has no micro-shading and reads as flat paint.
+function createGrainNormalTexture(): THREE.DataTexture {
+  const S = 512;
+  const height = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const u = x / S;
+      const v = y / S;
+      let n = 0.5 * tileNoise(u * 8, v * 8, 8, 51);
+      n += 0.3 * tileNoise(u * 32, v * 32, 32, 52);
+      n += 0.16 * tileNoise(u * 128, v * 128, 128, 53);
+      n += 0.06 * hs(x, y, 54);
+      height[y * S + x] = n;
+    }
+  }
+
+  const data = new Uint8Array(S * S * 4);
+  const strength = 2.6;
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const l = height[y * S + ((x - 1 + S) % S)];
+      const r = height[y * S + ((x + 1) % S)];
+      const d = height[((y - 1 + S) % S) * S + x];
+      const u = height[((y + 1) % S) * S + x];
+      let nx = -(r - l) * strength;
+      let ny = -(u - d) * strength;
+      const len = Math.hypot(nx, ny, 1);
+      nx /= len;
+      ny /= len;
+      const k = (y * S + x) * 4;
+      data[k] = Math.round((nx * 0.5 + 0.5) * 255);
+      data[k + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      data[k + 2] = Math.round((1 / len * 0.5 + 0.5) * 255);
+      data[k + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, S, S, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 8;
+  tex.repeat.set(GRAIN_TILE_COUNT, GRAIN_TILE_COUNT);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createIsland(): THREE.Mesh {
-  const size = 260;
-  const segs = 160;
-  const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+  const geo = new THREE.PlaneGeometry(TERRAIN_SIZE, TERRAIN_SIZE, TERRAIN_SEGS, TERRAIN_SEGS);
   geo.rotateX(-Math.PI / 2);
 
-  const pos = geo.attributes.position;
+  const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
     pos.setY(i, groundHeight(x, z));
   }
+  // sand deformation rewrites vertex Y every frame
+  pos.setUsage(THREE.DynamicDrawUsage);
   geo.computeVertexNormals();
 
-  const mat = new THREE.MeshStandardMaterial({ map: createTerrainTexture(), flatShading: true, roughness: 1 });
+  const mat = new THREE.MeshStandardMaterial({
+    map: createTerrainTexture(),
+    normalMap: createGrainNormalTexture(),
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    flatShading: true,
+    roughness: 1,
+  });
   return new THREE.Mesh(geo, mat);
 }

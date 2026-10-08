@@ -3,7 +3,7 @@ import { WebGPURenderer } from 'three/webgpu';
 import { createIsland } from './island';
 import { createWater, updateWater } from './water';
 import { createPlayer, updatePlayer } from './player';
-import { createTrail, updateTrail } from './trail';
+import { createSandDeform } from './sandDeform';
 import { initInput } from './input';
 import { createCamera, updateCamera, resizeCamera } from './camera';
 
@@ -45,8 +45,7 @@ async function main() {
   player.position.set(0, 2.6, 0);
   scene.add(player);
 
-  const trail = createTrail();
-  scene.add(trail);
+  const sand = createSandDeform(island);
 
   initInput();
 
@@ -60,7 +59,7 @@ async function main() {
     const dt = Math.min(clock.getDelta(), 0.05);
     const t = clock.elapsedTime;
     updatePlayer(player, dt);
-    updateTrail(player.position, dt);
+    sand.update(dt, player.position);
     updateWater(water, t);
     updateCamera(camera, player.position);
     renderer.render(scene, camera);
