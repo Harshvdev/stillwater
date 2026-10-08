@@ -94,6 +94,35 @@ function grassColor(x: number, z: number): [number, number, number] {
   return [Math.max(0, Math.min(255, g[0])), Math.max(0, Math.min(255, g[1])), Math.max(0, Math.min(255, g[2]))];
 }
 
+// sand texture: warm golden base with wavy ripple streaks + speckle grain,
+// mirroring the style of grassColor and references/sand.png
+function sandColor(x: number, z: number): [number, number, number] {
+  const i = (x + 130) * PX, j = (z + 130) * PX;
+  const ci = Math.floor(i / 2), cj = Math.floor(j / 2);
+  const r = hs(ci, cj, 21);
+  const n1 = vn(i * 0.012, j * 0.012, 6);
+  const n2 = vn(i * 0.05, j * 0.05, 7);
+  // diagonal wavy ripple ridges: phase warped by low-freq noise
+  const warp = vn(i * 0.01 + 40, j * 0.01, 9) * 6.0;
+  const ripplePhase = (i * 0.045 + j * 0.11) + warp;
+  const ripple = Math.abs(Math.sin(ripplePhase * Math.PI)); // 0..1 ridge lines
+  const ridge = Math.pow(ripple, 3.0); // thin dark lines
+  let s: [number, number, number] = [
+    236 + 14 * n1 + (r - 0.5) * 8,
+    206 + 16 * n1 + (r - 0.5) * 8,
+    148 + 12 * n2 + (r - 0.5) * 6,
+  ];
+  s[0] -= 12 * ridge;
+  s[1] -= 30 * ridge;
+  s[2] -= 44 * ridge;
+  const dry = vn(i * 0.008 + 3, j * 0.008, 12);
+  if (dry > 0.62) { const k = Math.min(1, (dry - 0.62) * 4); s[0] += 10 * k; s[1] += 4 * k; s[2] -= 4 * k; }
+  if (r > 0.93) { s[0] += 12; s[1] += 10; s[2] += 6; } else if (r < 0.07) { s[0] -= 14; s[1] -= 12; s[2] -= 8; }
+  const f = hs(ci, cj, 31);
+  if (f > 0.9985) return [250, 246, 230];
+  return [Math.max(0, Math.min(255, s[0])), Math.max(0, Math.min(255, s[1])), Math.max(0, Math.min(255, s[2]))];
+}
+
 function createTerrainTexture(): THREE.CanvasTexture {
   const W = 2048, H = 2048;
   const canvas = document.createElement('canvas');
@@ -110,6 +139,9 @@ function createTerrainTexture(): THREE.CanvasTexture {
       if (h > 1.15) {
         const g = grassColor(x, z);
         id.data[k] = g[0]; id.data[k + 1] = g[1]; id.data[k + 2] = g[2];
+      } else if (h > 0.15) {
+        const s = sandColor(x, z);
+        id.data[k] = s[0]; id.data[k + 1] = s[1]; id.data[k + 2] = s[2];
       } else {
         const c = terrainColor(h, x, z);
         id.data[k] = Math.round(Math.pow(c.r, 1 / 2.2) * 255);
