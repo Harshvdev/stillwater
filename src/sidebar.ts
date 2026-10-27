@@ -28,7 +28,7 @@ let hidden = false;
  */
 export function initSidebar(): {
   root: HTMLElement;
-  sections: { day: HTMLElement; cloud: HTMLElement };
+  sections: { day: HTMLElement; cloud: HTMLElement; rain: HTMLElement };
   toggle: HTMLButtonElement;
 } {
   const style = document.createElement('style');
@@ -112,6 +112,7 @@ export function initSidebar(): {
     <div class="body">
       <div class="sect day"></div>
       <div class="sect cloud"></div>
+      <div class="sect rain"></div>
       <div class="note">temp debug ui</div>
     </div>
   `;
@@ -149,6 +150,7 @@ export function initSidebar(): {
     sections: {
       day: root.querySelector('.sect.day') as HTMLElement,
       cloud: root.querySelector('.sect.cloud') as HTMLElement,
+      rain: root.querySelector('.sect.rain') as HTMLElement,
     },
     toggle: toggleEl,
   };

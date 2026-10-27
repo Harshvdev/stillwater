@@ -44,6 +44,33 @@ export function setRenderSize(w: number, h: number): void {
   renderH = Math.max(1, h);
 }
 
+/**
+ * World units per rendered texel, vertically.
+ *
+ * The camera is orthographic and the projection is square, so this is also the
+ * horizontal size of a texel. Anything that has to be exactly one pixel wide on
+ * screen - the rain streaks, above all - is authored in texels and multiplied
+ * by this. A fixed world size would be a smear at the close zoom and would
+ * vanish at the far one, because the frame covers 12 to 60 world units.
+ *
+ * Read live rather than cached: the frustum eases toward its target every frame,
+ * and a streak whose width lagged the zoom by even a few frames would visibly
+ * change thickness while the wheel was still turning.
+ */
+export function getPixelScale(): number {
+  return frustum / renderH;
+}
+
+/** The current vertical extent of the frame, in world units. */
+export function getFrustum(): number {
+  return frustum;
+}
+
+/** The rendered buffer size, for anything that wants the whole frame. */
+export function getRenderSize(): { w: number; h: number } {
+  return { w: renderW, h: renderH };
+}
+
 export function createCamera(): THREE.OrthographicCamera {
   // the buffer's aspect, not the window's: the two differ whenever the window
   // size is not an exact multiple of SCALE, and using the window's here would

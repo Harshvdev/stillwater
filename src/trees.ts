@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   VOXEL, GRID, REGION_HALF, LEVEL_GRASS, levelAtWorld, voxelMaterial, coastRadius, WIDTH_SCALE,
+  cellIndexAt,
 } from './island';
 import { PALETTE, pick } from './palette';
 import { CAMPFIRE_X, CAMPFIRE_Z, CAMPFIRE_TREE_CLEARING } from './constants';
@@ -68,6 +69,18 @@ const TRUNK_W = VOXEL;
 const LEAF_W = 5; // layer 1 is a full LEAF_W square, trunk cell left open
 const LEAF_H = VOXEL;
 
+/**
+ * How far the top of a full tree's crown stands above the ground it grows on:
+ * the bare trunk, the two leaf layers the trunk runs through, and the crowning
+ * cube on top.
+ *
+ * Exported because the rain's ray march has to start above the tallest thing a
+ * drop can land on, and that is this. Keeping the number here rather than
+ * restating it in the rain means raising the tree can never quietly leave a
+ * band of canopy that drops spawn inside of.
+ */
+export const CANOPY_TOP = TRUNK_VISIBLE + 3 * LEAF_H;
+
 // layer 1: the full square minus the trunk's own cell
 const L1 = LEAF_W * LEAF_W - 1;
 // layer 2: a plus, which on a 3-wide footprint is the centre plus four arms.
@@ -86,6 +99,29 @@ const MAX_LEAVES = MAX_TREES * LEAF_PER_TREE;
 // canopy sits above head height, so the player walks under the leaves
 // unimpeded and only has to go around the log.
 const trunkCells = new Map<number, number>();
+
+// Canopy occupancy, cell by cell: the top of the highest leaf cube over that
+// cell, or 0 where no canopy reaches.
+//
+// A flat array rather than a map, because this is read once per ray-march step
+// by the rain - hundreds of lookups per frame during a refill - and an index
+// into a Float32Array is about as cheap as a lookup gets. The grid matches the
+// terrain's exactly, so a leaf cube and the ground under it always agree on
+// which cell they are in.
+const canopyTop = new Float32Array(GRID * GRID);
+
+/**
+ * The top of the tree canopy at a world point, or 0 if there is none.
+ *
+ * The rain uses this to decide whether a drop lands on leaves or falls past
+ * them. It is the cell's highest leaf cube, which is also the surface a drop
+ * would actually hit: layer 1 on the rim, layer 2 on the cross, layer 3 on the
+ * crowning cube.
+ */
+export function canopyTopAt(x: number, z: number): number {
+  const k = cellIndexAt(x, z);
+  return k < 0 ? 0 : canopyTop[k];
+}
 
 export interface TreeLocation {
   x: number;
@@ -307,6 +343,7 @@ export function createTrees(): THREE.Group {
   // Rebuild the trunk occupancy and tree locations from scratch every call,
   // so a second createTrees() cannot inherit the previous one's trees.
   trunkCells.clear();
+  canopyTop.fill(0);
   treeLocations.length = 0;
 
   for (let j = 0; j < GRID && n < MAX_TREES; j++) {
@@ -358,6 +395,14 @@ export function createTrees(): THREE.Group {
         m.makeScale(VOXEL, LEAF_H, VOXEL);
         m.setPosition(lx, ly + LEAF_H / 2, lz);
         leaves.setMatrixAt(nLeaf, m);
+        // The rain's copy of the canopy. `ly` is the cube's underside, so its
+        // top is one leaf layer up; taking the maximum keeps the highest layer
+        // over a shared cell (a plus arm also sits on layer 1) as the surface.
+        const leafCell = cellIndexAt(lx, lz);
+        if (leafCell >= 0) {
+          const leafTop = ly + LEAF_H;
+          if (leafTop > canopyTop[leafCell]) canopyTop[leafCell] = leafTop;
+        }
         c.setHex(hex, THREE.SRGBColorSpace);
         leaves.setColorAt(nLeaf, c);
         leavesTop.setXYZ(nLeaf, c.r, c.g, c.b);

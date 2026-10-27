@@ -169,6 +169,18 @@ function colIndex(x: number, z: number): number {
   return j * GRID + i;
 }
 
+/**
+ * The grid cell a world point falls in, or -1 outside the region.
+ *
+ * Exported because more than the terrain needs to answer "which cell is this?"
+ * - the trees record their canopy on the same lattice, and the rain asks which
+ * cell a drop is landing on. One mapping, so a leaf and the ground under it
+ * cannot disagree about where the boundary is.
+ */
+export function cellIndexAt(x: number, z: number): number {
+  return colIndex(x, z);
+}
+
 // integer level of the surface under a world point; MIN_LEVEL outside the grid
 export function levelAtWorld(x: number, z: number): number {
   const k = colIndex(x, z);
@@ -1035,8 +1047,43 @@ export const FLOWER_WHITE = 0;
 export const FLOWER_YELLOW = 1;
 export const FLOWER_PINK = 2;
 
+// The top of the ground cover, cell by cell: the height of the tallest flower
+// head or grass blade standing in that cell, or 0 where there is none.
+//
+// These exist for the rain. A flower and a tuft are geometry above the terrain,
+// and a raindrop that falls through them was the most obvious thing wrong with
+// the weather: the drop vanished into the ground underneath while the bloom it
+// visibly passed through stayed dry. The rain needs to know where the cover
+// actually ends, and the terrain's own grid is the natural place to record it -
+// one cell per voxel column, the same lattice the flora is planted on, so the
+// lookup is an array index rather than a search through thousands of instances.
+//
+// Two arrays rather than one, because the two passes are independent: each
+// clears and fills its own, and plantTopAt asks both. Neither can leave stale
+// heights behind for the other if it is ever rebuilt on its own.
+const flowerTop = new Float32Array(GRID * GRID);
+const grassTop = new Float32Array(GRID * GRID);
+
+/**
+ * The top of the ground cover at a world point, or 0 if there is none.
+ *
+ * "Cover" is the things a drop can visibly land on that are not the terrain
+ * itself: a flower's bloom, a tuft's blades. A drop landing here should stop at
+ * this height and splash there, not sink through the plant to the grass under
+ * it. The tallest of the two wins where a flower and a tuft share a cell.
+ */
+export function plantTopAt(x: number, z: number): number {
+  const k = colIndex(x, z);
+  if (k < 0) return 0;
+  return Math.max(flowerTop[k], grassTop[k]);
+}
+
 export function createFlowers(): THREE.Group {
   const group = new THREE.Group();
+
+  // A rebuild replaces the previous flora's cover heights rather than adding
+  // to them; a stale flower top would make rain land on nothing.
+  flowerTop.fill(0);
 
   // Proportions, all relative to the 1-unit voxel.
   //
@@ -1163,6 +1210,16 @@ export function createFlowers(): THREE.Group {
       m.setPosition(x, topY + stemH + CENTRE_H / 2, z);
       centreMesh.setMatrixAt(nCentre, m);
 
+      // Record the bloom as the cell's cover surface for the rain. The centre's
+      // top is the highest part of the flower - the petals are lower and the
+      // stem is below both - so it is the height a drop has to reach to land on
+      // the flower at all.
+      const flowerCell = colIndex(x, z);
+      if (flowerCell >= 0) {
+        const bloomTop = topY + stemH + CENTRE_H;
+        if (bloomTop > flowerTop[flowerCell]) flowerTop[flowerCell] = bloomTop;
+      }
+
       // The plus of four petals around it.
       for (const [dx, dz] of PETAL_PLUS) {
         m.setPosition(x + dx * BLOOM_OFF, topY + stemH + CENTRE_H / 2, z + dz * BLOOM_OFF);
@@ -1231,6 +1288,9 @@ export function createFlowers(): THREE.Group {
 export function createTallGrass(treeLocs: readonly { x: number; z: number }[] = []): THREE.Group {
   const group = new THREE.Group();
 
+  // Same rule as the flowers: a rebuild owns the whole grass cover height map.
+  grassTop.fill(0);
+
   // Card width, height and splay all live in GRASS_KINDS above, one set per kind:
   // a clump is short and barely leans, a fan is tall and leans hard, a spike is
   // upright and sparse. What they share is this: the mask's blades fill a card
@@ -1298,6 +1358,18 @@ export function createTallGrass(treeLocs: readonly { x: number; z: number }[] = 
       const yaw = baseYaw + (k * Math.PI) / spec.cards;
       const splay = spec.splayMin + hs(seed + k * 3, seed + k * 5, 167 + k) * (spec.splayMax - spec.splayMin);
       const lean = k % 2 === 0 ? splay : -splay;
+
+      // Remember how high this blade reaches for the rain. The card is drawn
+      // from its base upward, so its top is simply the base plus its height;
+      // the lean shortens that by a couple of percent and the splash sits on
+      // the outside of the blade anyway, so the small overshoot is the safer
+      // side to be on - rain landing a hair high looks right, rain landing
+      // under the blade looks like it went through it.
+      const grassCell = colIndex(tx, tz);
+      if (grassCell >= 0) {
+        const bladeTop = ty + cardH;
+        if (bladeTop > grassTop[grassCell]) grassTop[grassCell] = bladeTop;
+      }
 
       euler.set(lean, yaw, 0, 'YXZ');
       quat.setFromEuler(euler);

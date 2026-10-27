@@ -121,6 +121,49 @@ export const PALETTE = {
   // water around it would be invisible.
   splash: 0xd2f4ec,
 
+  // Rain.
+  //
+  // Cooler and bluer than the splash, because a rain streak is seen against the
+  // whole scene rather than against the sea alone. It has to hold against three
+  // backgrounds at once: the deep blue of open water, the pale green of the
+  // shallows, and the green of the meadow. A neutral pale blue clears all three
+  // without either vanishing into the sea or glowing like a wire on the grass.
+  //
+  // `rain` is the head of a streak and `rainTail` the end of it. A drop is not
+  // one colour: the leading edge is the water catching the light, and the trail
+  // above it is the same water seen through more of itself and dimmer. Painting
+  // the whole needle one pale blue is what makes rain read as scratched white
+  // wire; splitting it into a bright head and a colder tail is what makes it
+  // read as a water line. The tail is deliberately a grey-blue rather than a
+  // darker version of the head, so it recedes instead of turning navy.
+  //
+  // The head is pale blue rather than white on purpose. White is what the
+  // reference reserves for the tip of its heaviest drop, and a whole field of
+  // white heads blooms under this game's post pass and turns the weather into a
+  // snowstorm.
+  rain: 0xc8dde6,
+  rainTail: 0x8fb2c4,
+  // The far end of the longest streak. Two colours were not enough: a head and
+  // a tail mixed linearly leaves the middle of the needle at the halfway value,
+  // which is still a pale blue, so the whole thing reads as one light line that
+  // happens to fade. A third, deeper step lets the upper half of the stroke
+  // actually sit down into the blue of the scene, and the drop then reads as
+  // water receding rather than as a line being switched off.
+  rainDeep: 0x5d82a0,
+  // The spark is the brightest of the three: a plink is one pixel, and it has
+  // to be the brightest thing on the water for a frame or it is not there at
+  // all.
+  rainSpark: 0xeaf7ff,
+
+  // The damp ring around a puddle.
+  //
+  // Deliberately the deep end of the water ramp rather than a green or a brown.
+  // A wet edge is drawn over both grass and sand, and any single earth colour
+  // is wrong on one of them; a dark teal reads as water soaking the ground on
+  // both, and because it is blended at low alpha the ground's own texture still
+  // comes through it.
+  puddleRim: 0x1d4a63,
+
   // Underwater plants.
   //
   // Cooler and darker than the land greens, and that is not a mood choice: an

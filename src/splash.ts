@@ -53,7 +53,20 @@ import { playerEvents, playerIsSwimming } from './player';
 const MAX_DROPS = 240;
 
 // How many rings can be spreading at once.
-const MAX_RIPPLES = 28;
+//
+// This used to be 28, which was sized for the player's own disturbances. Rain
+// changes that arithmetic completely: at the default density a drop lands every
+// 4ms somewhere in the visible volume, and each one leaves a ring for a third of
+// a second or so. That is a few hundred live at the heaviest zoom, so the pool
+// is sized for the heavy end rather than for the walk-in-the-sea case. A ring is
+// two triangles, so the cost of the spare capacity is nothing.
+const MAX_RIPPLES = 384;
+
+// The small upward pieces of water a rain impact throws. Separate from the
+// player's droplets on purpose: a downpour must never be able to evict the
+// splash of someone jumping into the sea, and the two want different pools
+// because rain plinks are shorter lived and lighter.
+const MAX_PLINKS = 384;
 
 // Gravity on a droplet.
 //
@@ -89,16 +102,52 @@ interface Drop {
 
 interface Ripple {
   x: number; z: number;
+  // The surface this ring lies on. The sea is at SEA_Y, but a puddle is on the
+  // land above it, and a ring drawn at sea level inside a puddle would sink
+  // through the ground it is supposed to be sitting in.
+  y: number;
   age: number;
-  strength: number;
+  // The radius the ring starts and ends at, in world units. Stored per ripple
+  // rather than derived from a single "strength" because rain needs rings an
+  // order of magnitude smaller than a body hitting the water, and because a
+  // puddle's ring is sized by that puddle's own depth and area.
+  r0: number;
+  r1: number;
+  life: number;
+  // The opacity at birth. The fade curve is shared; how bright a ring starts
+  // is not.
+  peak: number;
   live: boolean;
 }
+
+// A rain plink: one or two tiny pieces of water thrown up by a drop. Much
+// shorter lived than a splash droplet, because there is far less water in it.
+interface Plink {
+  x: number; y: number; z: number;
+  vx: number; vy: number; vz: number;
+  size: number;
+  age: number;
+  life: number;
+  // The surface it came out of. A plink over a puddle must fall back into the
+  // puddle, not keep falling to sea level underneath it.
+  floorY: number;
+  brightness: number;
+  live: boolean;
+}
+
+// What a rain drop landed on.
+export type RainKind = 'sea' | 'puddle' | 'ground';
 
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _p = new THREE.Vector3();
 const _s = new THREE.Vector3();
 const _c = new THREE.Color();
+
+// The plink colour, converted once. Instance colours are linear, and the palette
+// is authored in sRGB, so this has to go through the same conversion the rest of
+// the scene's colours do.
+const RAIN_SPARK = new THREE.Color().setHex(PALETTE.rainSpark, THREE.SRGBColorSpace);
 
 /**
  * The ripple material.
@@ -161,6 +210,18 @@ export interface SplashSystem {
   splash(x: number, z: number, strength: number): void;
   /** Leave a ring on the water with no droplets at all. */
   ripple(x: number, z: number, strength: number): void;
+  /**
+   * One raindrop hitting a surface.
+   *
+   * `energy` is 0..1 and already carries the drop's weight, the puddle's depth
+   * and the puddle's area. `px` is world units per screen texel, so the effect
+   * can be sized in texels and stay legible at every zoom rather than
+   * disappearing when the camera pulls out.
+   */
+  rainImpact(
+    x: number, y: number, z: number,
+    kind: RainKind, energy: number, px: number, brightness: number
+  ): void;
   /** Advance the effects and react to the player. */
   update(dt: number, player: THREE.Group): void;
 }
@@ -195,11 +256,30 @@ export function createSplash(): SplashSystem {
   ringMesh.frustumCulled = false;
   group.add(ringMesh);
 
-  // Both are drawn after the sea. Three sorts the transparent queue by
+  // The rain plinks.
+  //
+  // Unlit, unlike the player's droplets. A rain plink is one or two pixels and
+  // exists for a fifth of a second; if it were lit by the scene it would be
+  // black at night and grey in shadow, which is exactly where rain most needs to
+  // read. The caller passes a brightness taken from the time of day, so they
+  // still dim with the world instead of glowing over it.
+  const plinkGeo = new THREE.BoxGeometry(1, 1, 1);
+  const plinkMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    depthWrite: true,
+  });
+  const plinkMesh = new THREE.InstancedMesh(plinkGeo, plinkMat, MAX_PLINKS);
+  plinkMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PLINKS * 3), 3);
+  plinkMesh.frustumCulled = false;
+  group.add(plinkMesh);
+
+  // All of it is drawn after the sea. Three sorts the transparent queue by
   // renderOrder first, so this puts the whole splash in front of the water
-  // rather than relying on where the two objects happen to sort.
+  // rather than relying on where the objects happen to sort.
   dropMesh.renderOrder = 1;
   ringMesh.renderOrder = 1;
+  plinkMesh.renderOrder = 1;
 
   const drops: Drop[] = [];
   for (let i = 0; i < MAX_DROPS; i++) {
@@ -207,7 +287,17 @@ export function createSplash(): SplashSystem {
   }
   const ripples: Ripple[] = [];
   for (let i = 0; i < MAX_RIPPLES; i++) {
-    ripples.push({ x: 0, z: 0, age: 0, strength: 0, live: false });
+    ripples.push({
+      x: 0, z: 0, y: SEA_Y + 0.012, age: 0,
+      r0: RIPPLE_MIN, r1: RIPPLE_MAX, life: RIPPLE_LIFE, peak: 0, live: false,
+    });
+  }
+  const plinks: Plink[] = [];
+  for (let i = 0; i < MAX_PLINKS; i++) {
+    plinks.push({
+      x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,
+      size: 0, age: 0, life: 0, floorY: SEA_Y, brightness: 1, live: false,
+    });
   }
 
   // A cheap counter for the deterministic per-droplet jitter, so a burst does
@@ -236,6 +326,34 @@ export function createSplash(): SplashSystem {
     let oldest = ripples[0];
     for (const r of ripples) if (r.age > oldest.age) oldest = r;
     return oldest;
+  };
+
+  const takePlink = (): Plink => {
+    for (let i = 0; i < plinks.length; i++) {
+      if (!plinks[i].live) return plinks[i];
+    }
+    let oldest = plinks[0];
+    for (const p of plinks) if (p.age > oldest.age) oldest = p;
+    return oldest;
+  };
+
+  // The one ring creation path. Player splashes and rain impacts differ only in
+  // the numbers they hand over: how small it starts, how large it ends, how long
+  // it lives and how bright it is born.
+  const makeRipple = (
+    x: number, y: number, z: number,
+    r0: number, r1: number, life: number, peak: number
+  ): void => {
+    const r = takeRipple();
+    r.x = x;
+    r.y = y;
+    r.z = z;
+    r.age = 0;
+    r.r0 = r0;
+    r.r1 = r1;
+    r.life = Math.max(0.05, life);
+    r.peak = peak;
+    r.live = true;
   };
 
   const system: SplashSystem = {
@@ -277,12 +395,72 @@ export function createSplash(): SplashSystem {
     },
 
     ripple(x, z, strength) {
-      const r = takeRipple();
-      r.x = x;
-      r.z = z;
-      r.age = 0;
-      r.strength = Math.max(0, strength);
-      r.live = true;
+      // The player path, unchanged in every number: the same start and end
+      // radius for a given strength, the same 0.9 seconds, the same brightness.
+      const s = Math.max(0, strength);
+      makeRipple(
+        x, SEA_Y + 0.012, z,
+        RIPPLE_MIN * (0.55 + s * 0.6),
+        RIPPLE_MAX * (0.55 + s * 0.6),
+        RIPPLE_LIFE,
+        s * 0.7
+      );
+    },
+
+    rainImpact(x, y, z, kind, energy, px, brightness) {
+      const e = Math.max(0, Math.min(1, energy));
+      const texel = Math.max(0.0001, px);
+
+      // ------------------------------------------------------------------ ring
+      //
+      // Every drop that lands on standing water leaves a ring; that is the whole
+      // difference between the sea and the grass. The ring is authored in texels
+      // so its screen size is the same at every zoom. A puddle's ring grows with
+      // the puddle's depth and area, which is the physical part: more water to
+      // displace, and a wider surface for the crest to travel across.
+      //
+      // The size is not arbitrary. The ring texture is a one-pixel outline, and
+      // the frame is rendered at a third of the window's size, so a ring two
+      // texels across puts its stroke well under one rendered pixel: it aliases
+      // out of existence and a downpour on the sea reads as nothing at all. At
+      // six texels across the stroke lands on about a pixel, and the ring is
+      // legible as a ring. A puddle's crest is larger, because it has depth and
+      // area behind it and the water it displaces has somewhere to go.
+      if (kind !== 'ground') {
+        const ringPx = kind === 'puddle' ? 5 + 12 * e : 6 + 3 * e;
+        const life = kind === 'puddle' ? 0.34 + 0.36 * e : 0.36 + 0.14 * e;
+        const peak = kind === 'puddle' ? 0.8 + 0.2 * e : 0.85;
+        const size = ringPx * texel;
+        makeRipple(x, y + 0.012, z, size * 0.35, size, life, peak);
+      }
+
+      // ---------------------------------------------------------------- plinks
+      //
+      // Ground: one speck, thrown almost straight up and gone before it can be
+      // read as a drop of water. Standing water: one to three, taller and more
+      // numerous the more energy the impact has.
+      const count = kind === 'ground' ? 1 : 1 + Math.round(2 * e);
+      const rise = kind === 'ground' ? 0.05 + 0.05 * e : 0.06 + 0.22 * e;
+      const speed = Math.sqrt(2 * DROP_GRAVITY * rise);
+      for (let i = 0; i < count; i++) {
+        const p = takePlink();
+        const ang = rnd() * Math.PI * 2;
+        const out = kind === 'ground' ? 0.05 : 0.05 + 0.22 * e;
+        p.x = x + (rnd() - 0.5) * texel * 2;
+        p.z = z + (rnd() - 0.5) * texel * 2;
+        p.y = y + 0.01;
+        p.vx = Math.cos(ang) * out * (0.3 + rnd() * 0.7);
+        p.vz = Math.sin(ang) * out * (0.3 + rnd() * 0.7);
+        p.vy = speed * (0.72 + rnd() * 0.4);
+        // A plink is one texel and a bit. Any bigger and a downpour turns into
+        // a field of white gravel rather than a sparkle on the water.
+        p.size = texel * (1.0 + rnd() * 0.7);
+        p.age = 0;
+        p.life = (2 * p.vy) / DROP_GRAVITY;
+        p.floorY = y;
+        p.brightness = brightness;
+        p.live = true;
+      }
     },
 
     update(dt, player) {
@@ -323,7 +501,7 @@ export function createSplash(): SplashSystem {
       for (const r of ripples) {
         if (!r.live) continue;
         r.age += dt;
-        const t = r.age / RIPPLE_LIFE;
+        const t = r.age / r.life;
         if (t >= 1) {
           r.live = false;
           continue;
@@ -332,8 +510,8 @@ export function createSplash(): SplashSystem {
         // does: the crest is fastest when it is new and it loses the energy
         // as it spreads.
         const grow = 1 - (1 - t) * (1 - t);
-        const size = (RIPPLE_MIN + (RIPPLE_MAX - RIPPLE_MIN) * grow) * (0.55 + r.strength * 0.6);
-        _p.set(r.x, SEA_Y + 0.012, r.z);
+        const size = r.r0 + (r.r1 - r.r0) * grow;
+        _p.set(r.x, r.y, r.z);
         _s.set(size, 1, size);
         _m.compose(_p, _q, _s);
         ringMesh.setMatrixAt(m, _m);
@@ -344,13 +522,46 @@ export function createSplash(): SplashSystem {
         // And it never gets bright. The ring is the water itself, disturbed:
         // a crest of broken water catching the light, not a line of white
         // paint. A ring at full white is the single loudest thing in the
-        // frame, and it is meant to be the quietest.
-        ringAlpha.setX(m, Math.max(0, r.strength) * 0.7 * Math.pow(1 - t, 1.7));
+        // frame, and it is meant to be the quietest. Rain rings are the
+        // exception: they are the whole of what a raindrop leaves, so they are
+        // born near opaque and fade over their short life. Without that a
+        // downpour on the sea is invisible at this pixel size.
+        ringAlpha.setX(m, r.peak * Math.pow(1 - t, 1.25));
         m++;
       }
       ringMesh.count = m;
       ringMesh.instanceMatrix.needsUpdate = true;
       ringAlpha.needsUpdate = true;
+
+      // -------------------------------------------------------------- plinks
+      let k = 0;
+      for (const p of plinks) {
+        if (!p.live) continue;
+        p.age += dt;
+        p.vy -= DROP_GRAVITY * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        if (p.y < p.floorY - 0.05 || p.age > p.life + 0.02) {
+          p.live = false;
+          continue;
+        }
+        // A plink shrinks as it dies, so it does not blink out. It is already
+        // one texel; the shrink is what makes it read as a spark rather than a
+        // pixel that was switched off.
+        const t = Math.min(1, p.age / (p.life + 0.02));
+        const s = p.size * Math.max(0, 1 - t * t);
+        _p.set(p.x, p.y, p.z);
+        _s.set(s, s, s);
+        _m.compose(_p, _q, _s);
+        plinkMesh.setMatrixAt(k, _m);
+        _c.copy(RAIN_SPARK).multiplyScalar(p.brightness * (0.7 + 0.3 * (1 - t)));
+        _c.toArray(plinkMesh.instanceColor!.array, k * 3);
+        k++;
+      }
+      plinkMesh.count = k;
+      plinkMesh.instanceMatrix.needsUpdate = true;
+      plinkMesh.instanceColor!.needsUpdate = true;
 
       // -------------------------------------------------------------- player
       // The player is the only thing in the scene that disturbs the water on

@@ -4,6 +4,7 @@ import { PALETTE } from './palette';
 import { blockTexture } from './textures';
 import { applyCloudShadows } from './clouds';
 import { dayState } from './daynight';
+import { rainState } from './rain';
 
 // voxel sea: one flat sheet per water cell, lying on the waterline, with the
 // depth carried by colour and by opacity rather than by a column of water.
@@ -435,7 +436,13 @@ export function updateWater(t: number): void {
   // already dims with the light: without this the hand-drawn glints would keep
   // burning at their authored brightness on a moonless sea, which is the one
   // thing a night frame must not do.
-  const glint = dayState.glint;
+  //
+  // Rain takes a third of it back. The hand-drawn glints are little sparkles of
+  // reflection, and a sparkling sea under a downpour is the single most wrong
+  // thing the frame can show - it reads as sunshine. They are not switched off
+  // entirely, because the water is still moving, but the sea should be dense and
+  // matte while the rain is on.
+  const glint = dayState.glint * (1 - 0.35 * rainState.level);
 
   for (let k = 0; k < cells.length; k++) {
     const cell = cells[k];

@@ -4,9 +4,9 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
-import { createIsland, createFlowers, createTallGrass, levelAtWorld, VOXEL, SEA_Y } from './island';
+import { createIsland, createFlowers, createTallGrass, levelAtWorld, plantTopAt, VOXEL, SEA_Y } from './island';
 import { createWater, updateWater } from './water';
-import { createTrees, updateTreeFade, treeLocations } from './trees';
+import { createTrees, updateTreeFade, treeLocations, canopyTopAt } from './trees';
 import { createCampfire } from './campfire';
 import { CAMPFIRE_X, CAMPFIRE_Z } from './constants';
 import { createPlayer, updatePlayer } from './player';
@@ -32,6 +32,9 @@ import { createFallingLeaves, updateFallingLeaves } from './fallingLeaves';
 import { createAlgae, updateAlgae } from './algae';
 import { createSplash } from './splash';
 import { initInventory } from './inventory';
+import { createPuddles } from './puddles';
+import { createRain, rainState, setRainEnabled, setRainIntensity } from './rain';
+import { initRainSlider, syncRainSlider } from './rainSlider';
 
 // The scene renders into a small buffer and CSS scales the canvas up with
 // nearest-neighbour, so smooth world motion lands on pixel steps - the GBA look.
@@ -295,6 +298,12 @@ function main(): void {
   const moon = new THREE.DirectionalLight(0xa8bdf0, 0);
   moon.castShadow = false;
 
+  // The colour the sky fill is pulled toward while it rains. Cool and slightly
+  // grey: overcast light is not the absence of daylight, it is daylight that has
+  // lost its blue and its direction. Only the fill is tinted - the key is simply
+  // dimmed - so shadows do not change colour when the weather does.
+  const OVERCAST_FILL = new THREE.Color().setHex(0xb9c9d8, THREE.SRGBColorSpace);
+
   // ---------------------------------------------------------------- shadows
   // Tight shadow bounds around the player. The island is 172 voxels across and
   // the shadow camera is orthographic, so anything wider would spread the
@@ -390,6 +399,22 @@ function main(): void {
 
   const fallingLeaves = createFallingLeaves((x, z) => splash.ripple(x, z, 0.3));
   scene.add(fallingLeaves);
+
+  // Puddles.
+  //
+  // After the island, because the placement reads the terrain's solved level
+  // grid to find cells that are flat enough to hold a sheet of water. They are
+  // the same puddles every time it rains - the set is fixed at startup.
+  const puddles = createPuddles();
+  scene.add(puddles.group);
+
+  // Rain. It owns the weather state: the streak field, the dimming that goes
+  // with it, and the wetness that fades the puddles in and out.
+  //
+  // Created after both the splash and the puddles because every drop that lands
+  // asks the puddles what it hit and tells the splash what to draw there.
+  const rain = createRain(puddles, splash);
+  scene.add(rain.group);
 
   // The algae on the seabed, under the water.
   //
@@ -501,6 +526,7 @@ function main(): void {
   const sb = initSidebar();
   initDaySlider(sb.sections.day);
   initCloudSlider(sb.sections.cloud);
+  initRainSlider(sb.sections.rain);
   initCoordinates();
 
   // The inventory. The panel and the slots; there is nothing in the world to
@@ -516,13 +542,21 @@ function main(): void {
    * or shadows simply stop being drawn once they leave the box.
    */
   const updateLights = (): void => {
+    // Weather dims the light but never the shadows' direction. An overcast sky
+    // is not a different sun; it is the same sun behind a lid, so the key lights
+    // keep their angle and lose a little of their strength, and the fill - which
+    // is the sky itself - loses a little more and cools toward grey. The 15% and
+    // 12% are small on purpose: rain should be felt in the light, not announced
+    // by a scene that has suddenly gone dark, and the fog and the wet surfaces
+    // are doing most of the work of saying it is raining.
+    const wet = rainState.level;
     sun.color.copy(dayState.sunColor);
-    sun.intensity = dayState.sunIntensity;
+    sun.intensity = dayState.sunIntensity * (1 - 0.15 * wet);
     moon.color.copy(dayState.moonColor);
-    moon.intensity = dayState.moonIntensity;
-    hemi.color.copy(dayState.hemiSky);
+    moon.intensity = dayState.moonIntensity * (1 - 0.15 * wet);
+    hemi.color.copy(dayState.hemiSky).lerp(OVERCAST_FILL, 0.12 * wet);
     hemi.groundColor.copy(dayState.hemiGround);
-    hemi.intensity = dayState.hemiIntensity;
+    hemi.intensity = dayState.hemiIntensity * (1 - 0.12 * wet);
 
     // A key light with nothing left to give stops casting, which is also what
     // stops three spending a shadow pass on it. The two keys are cross-faded
@@ -572,12 +606,10 @@ function main(): void {
     // above.
     syncDaySlider();
     syncCloudSlider();
+    syncRainSlider();
     updatePlayer(player, dt);
     // after the player has moved, so the readout is this frame's position
     syncCoordinates(player.position);
-    // after the player, so it can see whether they landed this frame and how
-    // hard
-    splash.update(dt, player);
     sand.update(dt, player.position);
     updateWater(t);
     updateCamera(camera, player.position);
@@ -587,6 +619,13 @@ function main(): void {
     // fade anything standing between the camera and the player, after the
     // camera has settled on its new position
     updateTreeFade(player.position);
+    // Rain runs on the settled camera, because the whole field is placed in the
+    // camera's own frame: dropping a frame of camera motion behind would leave
+    // the curtain sliding against the view while the view was still easing to
+    // its target. Splashes come after it, in the same frame, so a drop that
+    // lands is drawn landing rather than a frame late.
+    rain.update(dt, camera, player, t);
+    splash.update(dt, player);
     // through the composer, not straight to the screen, so bloom is applied
     composer.render();
   });
@@ -595,6 +634,9 @@ function main(): void {
   Object.assign(window as unknown as Record<string, unknown>, {
     __seaY: SEA_Y,
     __groundHeight: (x: number, z: number) => levelAtWorld(x, z) * VOXEL,
+    // The two cover surfaces the rain lands on, for the test pass.
+    __canopyTop: canopyTopAt,
+    __plantTop: plantTopAt,
     __three: { renderer, scene, camera, composer, bloom, gtao, sun, moon, hemi },
     __clouds: cloudUniforms,
     __updateWater: updateWater,
@@ -617,6 +659,18 @@ function main(): void {
     __getCycleLength: getCycleLength,
     __isRunning: isRunning,
     __day: dayState,
+    // Weather, for the test pass: turn it on and off and drive the amount
+    // without touching the panel.
+    __rain: rainState,
+    __setRain: setRainEnabled,
+    __setRainIntensity: setRainIntensity,
+    __puddles: puddles,
+    __splash: splash,
+    // One frame through the composer, for environments where rAF is throttled
+    // and a screenshot has to be taken of a frame that was asked for.
+    __draw: (): void => {
+      composer.render();
+    },
     // one simulation step with no render, so movement can be driven and
     // inspected in environments where rAF is throttled
     __step: (dt = 1 / 60, t = 0): void => {
@@ -631,6 +685,12 @@ function main(): void {
       sand.update(dt, player.position);
       updateWater(t);
       updateTreeFade(player.position);
+      // The camera too: rain is placed relative to it, and a stepped simulation
+      // that left the camera where the last frame put it would rain into the old
+      // view.
+      updateCamera(camera, player.position);
+      snapToPixelGrid(camera, playerHolder, player.position);
+      rain.update(dt, camera, player, t);
       splash.update(dt, player);
     },
     // average ms per render call, bypassing rAF throttling in headless browsers
