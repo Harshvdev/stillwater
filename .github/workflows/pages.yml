@@ -1,0 +1,70 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+      - voxel
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main (3d)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: site-main
+
+      - name: Checkout voxel (2.5D-Voxel)
+        uses: actions/checkout@v4
+        with:
+          ref: voxel
+          path: site-voxel
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Build main (3d)
+        working-directory: site-main
+        run: |
+          bun install --frozen-lockfile
+          bun run build --base=/stillwater/
+
+      - name: Build voxel (2.5D-Voxel)
+        working-directory: site-voxel
+        run: |
+          bun install --frozen-lockfile
+          bun run build --base=/stillwater/voxel/
+
+      - name: Assemble Pages artifact
+        run: |
+          mkdir -p _site/voxel
+          cp -r site-main/dist/. _site/
+          cp -r site-voxel/dist/. _site/voxel/
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
