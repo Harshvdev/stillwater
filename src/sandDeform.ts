@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {
-  TERRAIN_SEGS, TERRAIN_SIZE, groundHeight, isSand, sandWeight, setDisplacementSampler,
+  ISLAND_BOUNDS, TERRAIN_SEGS, TERRAIN_SIZE, groundHeight, isSand, sandWeight, setDisplacementSampler,
 } from './island';
 
 // Hybrid sand system:
@@ -88,10 +88,10 @@ export function createSandDeform(
   const clampCol = (v: number) => Math.max(0, Math.min(W - 1, v));
   const colOf = (world: number) => clampCol(Math.floor((world + half) / cell));
 
-  const ox0 = colOf(-60);
-  const ox1 = colOf(58);
-  const oz0 = colOf(-42);
-  const oz1 = colOf(46);
+  const ox0 = colOf(ISLAND_BOUNDS.minX);
+  const ox1 = colOf(ISLAND_BOUNDS.maxX);
+  const oz0 = colOf(ISLAND_BOUNDS.minZ);
+  const oz1 = colOf(ISLAND_BOUNDS.maxZ);
   const oSegX = ox1 - ox0;
   const oSegZ = oz1 - oz0;
   const minX = ox0 * cell - half;

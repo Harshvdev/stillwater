@@ -1,11 +1,27 @@
 import * as THREE from 'three';
-import { groundHeight, sandWeight, surfaceHeight } from './island';
+import { ISLAND_BOUNDS, sandWeight, surfaceHeight } from './island';
 import { getMoveInput } from './input';
 
 const SPEED = 6;
-const STOP_DEPTH = 1.0; // half of the player's total height (2.0)
-const MAX_STEP = 0.55;
+const MAX_STEP = 0.9;
 const SAND_SINK = 0.12; // subtle sink into soft sand so the capsule feels heavy & grounded
+
+// Smooth oval deep-water movement boundary around the island so the player
+// glides smoothly along a clean curve instead of snagging on coastline notches.
+const BOUND_CX = (ISLAND_BOUNDS.minX + ISLAND_BOUNDS.maxX) * 0.5;
+const BOUND_CZ = (ISLAND_BOUNDS.minZ + ISLAND_BOUNDS.maxZ) * 0.5;
+const BOUND_RX = (ISLAND_BOUNDS.maxX - ISLAND_BOUNDS.minX) * 0.5 - 6;
+const BOUND_RZ = (ISLAND_BOUNDS.maxZ - ISLAND_BOUNDS.minZ) * 0.5 - 6;
+
+function clampToOceanBoundary(x: number, z: number): [number, number] {
+  const dx = x - BOUND_CX;
+  const dz = z - BOUND_CZ;
+  const norm = Math.hypot(dx / BOUND_RX, dz / BOUND_RZ);
+  if (norm > 1) {
+    return [BOUND_CX + dx / norm, BOUND_CZ + dz / norm];
+  }
+  return [x, z];
+}
 
 // Ground to the exact surface directly under the capsule center (taking the
 // max across a wide ring perched the capsule on slope lips and made it float).
@@ -77,27 +93,25 @@ export function updatePlayer(player: THREE.Group, dt: number): void {
     move.addScaledVector(FORWARD, input.y);
     move.normalize().multiplyScalar(SPEED * dt);
 
-    const nx = player.position.x + move.x;
-    const nz = player.position.z + move.z;
+    const [nx, nz] = clampToOceanBoundary(
+      player.position.x + move.x,
+      player.position.z + move.z
+    );
 
-    // water depth at candidate position (water level is y = 0)
-    const canOccupy = (x: number, z: number, fromY: number): boolean => {
-      const depth = -groundHeight(x, z);
-      return depth <= STOP_DEPTH && !blockedByStep(fromY, x, z);
-    };
-
-    if (canOccupy(nx, nz, player.position.y)) {
+    if (!blockedByStep(player.position.y, nx, nz)) {
       player.position.x = nx;
       player.position.z = nz;
     } else {
-      // try sliding along each axis independently
-      const depthX = -groundHeight(player.position.x + move.x, player.position.z);
-      if (depthX <= STOP_DEPTH && !blockedByStep(player.position.y, player.position.x + move.x, player.position.z)) {
-        player.position.x += move.x;
+      // Fallback: try each axis independently, still clamped to the smooth oval
+      const [tx, tz] = clampToOceanBoundary(player.position.x + move.x, player.position.z);
+      if (!blockedByStep(player.position.y, tx, tz)) {
+        player.position.x = tx;
+        player.position.z = tz;
       }
-      const depthZ = -groundHeight(player.position.x, player.position.z + move.z);
-      if (depthZ <= STOP_DEPTH && !blockedByStep(player.position.y, player.position.x, player.position.z + move.z)) {
-        player.position.z += move.z;
+      const [ux, uz] = clampToOceanBoundary(player.position.x, player.position.z + move.z);
+      if (!blockedByStep(player.position.y, ux, uz)) {
+        player.position.x = ux;
+        player.position.z = uz;
       }
     }
 

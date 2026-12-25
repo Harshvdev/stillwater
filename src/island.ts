@@ -1,5 +1,14 @@
 import * as THREE from 'three';
+import { MeshStandardNodeMaterial } from 'three/webgpu';
+import {
+  attribute, mix, positionWorld, smoothstep, step, texture, uv, vec2, vec3,
+} from 'three/tsl';
 import { COAST_RADII, COAST_SAMPLES } from './coast';
+import { waterHeightAt } from './water';
+
+function coastSample(i: number): number {
+  return COAST_RADII[(i + COAST_SAMPLES) % COAST_SAMPLES];
+}
 
 export function coastRadius(theta: number): number {
   let t = theta / (Math.PI * 2);
@@ -9,7 +18,7 @@ export function coastRadius(theta: number): number {
   const i0 = Math.floor(f) % COAST_SAMPLES;
   const i1 = (i0 + 1) % COAST_SAMPLES;
   const frac = f - Math.floor(f);
-  return COAST_RADII[i0] * (1 - frac) + COAST_RADII[i1] * frac;
+  return coastSample(i0) * (1 - frac) + coastSample(i1) * frac;
 }
 
 function smooth(a: number, b: number, x: number): number {
@@ -23,6 +32,30 @@ const WIDTH_SCALE = 1.3;
 // how finely the sand can be deformed (260/384 = 0.68 units per quad).
 export const TERRAIN_SIZE = 260;
 export const TERRAIN_SEGS = 384;
+
+// Dynamic world-space bounding box of the island + shore swash margin, derived
+// directly from COAST_RADII so wet-sand and trail overlays never clip edges.
+export const ISLAND_BOUNDS = (() => {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let i = 0; i < COAST_SAMPLES; i++) {
+    const theta = (i / COAST_SAMPLES) * Math.PI * 2;
+    const r = coastSample(i);
+    const x = Math.cos(theta) * r;
+    const z = Math.sin(theta) * r * WIDTH_SCALE;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  const margin = 16;
+  const half = TERRAIN_SIZE / 2;
+  return {
+    minX: Math.max(-half, Math.floor(minX - margin)),
+    maxX: Math.min(half, Math.ceil(maxX + margin)),
+    minZ: Math.max(-half, Math.floor(minZ - margin)),
+    maxZ: Math.min(half, Math.ceil(maxZ + margin)),
+  };
+})();
 
 // one grain tile covers 2 world units, so the tile repeats across the island
 const GRAIN_TILE_UNITS = 2;
@@ -57,16 +90,16 @@ export function isUnderwater(x: number, z: number): boolean {
   return groundHeight(x, z) < 0;
 }
 
-// the sand band the terrain texture paints; the deformation uses the same test
+// the sand band including wet shore sand exposed by receding waves
 export function isSand(x: number, z: number): boolean {
   const h = groundHeight(x, z);
-  return h > 0.15 && h <= 1.15;
+  return h > -0.6 && h <= 1.15;
 }
 
-// smooth 0..1 mask inside the sand band so deformation never pulls grass or seabed
+// smooth 0..1 mask across dry and wet sand so deformation never pulls grass or deep seabed
 export function sandWeight(x: number, z: number): number {
   const h = groundHeight(x, z);
-  return smooth(0.15, 0.35, h) * (1 - smooth(0.95, 1.15, h));
+  return smooth(-0.6, -0.35, h) * (1 - smooth(0.95, 1.15, h));
 }
 
 // sand deformation registers a sampler here so surfaceHeight() can include it
@@ -132,7 +165,8 @@ const vn = (x: number, y: number, s = 0): number => {
 // reference samples i,j in [0,528) over 22 world units; convert to world units
 const PX = 528 / 22;
 function grassColor(x: number, z: number): [number, number, number] {
-  const i = (x + 130) * PX, j = (z + 130) * PX;
+  const half = TERRAIN_SIZE / 2;
+  const i = (x + half) * PX, j = (z + half) * PX;
   const ci = Math.floor(i / 2), cj = Math.floor(j / 2);
   const r = hs(ci, cj, 5);
   const n1 = vn(i * 0.012, j * 0.012);
@@ -157,7 +191,8 @@ function grassColor(x: number, z: number): [number, number, number] {
 // sand texture: natural warm golden beach sand with subtle wind ripples
 // and crisp grain variation (no chunky stripes or blurry blotches)
 function sandColor(x: number, z: number): [number, number, number] {
-  const i = (x + 130) * PX, j = (z + 130) * PX;
+  const half = TERRAIN_SIZE / 2;
+  const i = (x + half) * PX, j = (z + half) * PX;
   const r = hs(Math.floor(i), Math.floor(j), 21);
   const r2 = hs(Math.floor(i * 0.5), Math.floor(j * 0.5), 27);
   const n1 = vn(i * 0.01, j * 0.01, 6);
@@ -200,9 +235,14 @@ function createTerrainTexture(): THREE.CanvasTexture {
       if (h > 1.15) {
         const g = grassColor(x, z);
         id.data[k] = g[0]; id.data[k + 1] = g[1]; id.data[k + 2] = g[2];
-      } else if (h > 0.15) {
+      } else if (h > -1.2) {
+        // Keep granular sand well below the lowest wave trough so receding
+        // waves never uncover a flat, grainless dark seabed patch.
         const s = sandColor(x, z);
-        id.data[k] = s[0]; id.data[k + 1] = s[1]; id.data[k + 2] = s[2];
+        const depthDarken = 1 + Math.min(0, h) * 0.12;
+        id.data[k] = Math.round(s[0] * depthDarken);
+        id.data[k + 1] = Math.round(s[1] * depthDarken);
+        id.data[k + 2] = Math.round(s[2] * depthDarken);
       } else {
         const c = terrainColor(h, x, z);
         id.data[k] = Math.round(Math.pow(c.r, 1 / 2.2) * 255);
@@ -287,6 +327,133 @@ function createGrainNormalTexture(): THREE.DataTexture {
   return tex;
 }
 
+// Real per-cell shoreline wetness field applied directly to the island's sand
+// material (no floating overlay mesh). Cells soak only when the actual water
+// wave rises over them, then evaporate inward from their dry outer edges.
+const WET_W = 512;
+const WET_H = 400;
+const WET_MIN_X = ISLAND_BOUNDS.minX;
+const WET_MAX_X = ISLAND_BOUNDS.maxX;
+const WET_MIN_Z = ISLAND_BOUNDS.minZ;
+const WET_MAX_Z = ISLAND_BOUNDS.maxZ;
+const WET_HZ = 20;
+
+let wetField: Float32Array | null = null;
+let wetScratch: Float32Array | null = null;
+let wetData: Uint8Array | null = null;
+let wetTex: THREE.DataTexture | null = null;
+let wetNoise: Float32Array | null = null;
+let wetHeight: Float32Array | null = null;
+let wetMask: Float32Array | null = null;
+let wetWorldX: Float32Array | null = null;
+let wetWorldZ: Float32Array | null = null;
+let shoreIndices: number[] = [];
+let wetAcc = 0;
+
+function initWetSand(): THREE.DataTexture {
+  wetField = new Float32Array(WET_W * WET_H);
+  wetScratch = new Float32Array(WET_W * WET_H);
+  wetData = new Uint8Array(WET_W * WET_H * 4);
+  wetNoise = new Float32Array(WET_W * WET_H);
+  wetHeight = new Float32Array(WET_W * WET_H);
+  wetMask = new Float32Array(WET_W * WET_H);
+  wetWorldX = new Float32Array(WET_W * WET_H);
+  wetWorldZ = new Float32Array(WET_W * WET_H);
+  shoreIndices = [];
+
+  for (let j = 0; j < WET_H; j++) {
+    const wz = WET_MIN_Z + (j / (WET_H - 1)) * (WET_MAX_Z - WET_MIN_Z);
+    const row = j * WET_W;
+    for (let i = 0; i < WET_W; i++) {
+      const wx = WET_MIN_X + (i / (WET_W - 1)) * (WET_MAX_X - WET_MIN_X);
+      const idx = row + i;
+      const h = groundHeight(wx, wz);
+      wetWorldX[idx] = wx;
+      wetWorldZ[idx] = wz;
+      wetHeight[idx] = h;
+      // Cover the entire possible swash range (including troughs below y=0)
+      // so the whole area the wave touched stays uniformly wet until it dries.
+      const mask = 1 - smooth(0.92, 1.15, h);
+      wetMask[idx] = mask;
+      // organic drying variation so edges break up naturally
+      const n = vn(wx * 0.42, wz * 0.42, 61) * 0.65 + vn(wx * 1.15, wz * 1.15, 67) * 0.35;
+      wetNoise[idx] = n;
+      wetData[idx * 4 + 3] = 255;
+      if (h > -0.8 && h < 1.12) {
+        shoreIndices.push(idx);
+      }
+    }
+  }
+
+  wetTex = new THREE.DataTexture(wetData, WET_W, WET_H, THREE.RGBAFormat, THREE.UnsignedByteType);
+  wetTex.flipY = false;
+  wetTex.magFilter = THREE.LinearFilter;
+  wetTex.minFilter = THREE.LinearFilter;
+  wetTex.generateMipmaps = false;
+  wetTex.needsUpdate = true;
+  return wetTex;
+}
+
+export function updateWetSand(dt: number, t: number): void {
+  if (!wetField || !wetScratch || !wetData || !wetTex || !wetNoise || !wetHeight || !wetMask || !wetWorldX || !wetWorldZ) {
+    return;
+  }
+  wetAcc += dt;
+  if (wetAcc < 1 / WET_HZ) return;
+  const stepDt = Math.min(wetAcc, 0.15);
+  wetAcc = 0;
+
+  wetScratch.set(wetField);
+  let changed = false;
+
+  for (let s = 0; s < shoreIndices.length; s++) {
+    const idx = shoreIndices[s];
+    const h = wetHeight[idx];
+    const wx = wetWorldX[idx];
+    const wz = wetWorldZ[idx];
+    const prev = wetScratch[idx];
+    const wLevel = waterHeightAt(wx, wz, t);
+
+    let next = prev;
+    if (wLevel >= h - 0.05) {
+      // Physically touched by the visible wave edge -> immediately soaked
+      next = 1.0;
+    } else if (prev > 0) {
+      // Strict edge-first drying: interior cells stay fully wet until a dry
+      // neighbor reaches them, so the drying front marches inward fast with
+      // virtually no pause.
+      const col = idx % WET_W;
+      const row = (idx - col) / WET_W;
+      const wL = col > 0 ? wetScratch[idx - 1] : prev;
+      const wR = col < WET_W - 1 ? wetScratch[idx + 1] : prev;
+      const wU = row > 0 ? wetScratch[idx - WET_W] : prev;
+      const wD = row < WET_H - 1 ? wetScratch[idx + WET_W] : prev;
+      const minNeighbor = Math.min(wL, wR, wU, wD);
+      const edgeExposure = Math.max(0, prev - minNeighbor) * 1.4
+        + Math.max(0, 1 - (wL + wR + wU + wD) * 0.25);
+
+      if (edgeExposure > 0.02) {
+        const evapNoise = 0.72 + wetNoise[idx] * 0.56;
+        // Two-stage real beach drying: fast initial drainage right after the
+        // wave leaves, slowing into gradual evaporation near the waterline.
+        const drainBoost = 0.55 + prev * 1.15;
+        const shoreHold = smooth(-0.25, 0.35, h) * 0.65 + 0.35;
+        const rate = edgeExposure * 1.05 * drainBoost * shoreHold * evapNoise;
+        next = Math.max(0, prev - rate * stepDt);
+      }
+    }
+
+    if (Math.abs(next - prev) > 0.001) {
+      wetField[idx] = next;
+      const byte = Math.round(next * wetMask[idx] * 255);
+      wetData[idx * 4] = byte;
+      changed = true;
+    }
+  }
+
+  if (changed) wetTex.needsUpdate = true;
+}
+
 export function createIsland(): THREE.Mesh {
   const geo = new THREE.PlaneGeometry(TERRAIN_SIZE, TERRAIN_SIZE, TERRAIN_SEGS, TERRAIN_SEGS);
   geo.rotateX(-Math.PI / 2);
@@ -308,13 +475,26 @@ export function createIsland(): THREE.Mesh {
   geo.computeVertexNormals();
   (geo.attributes.normal as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
 
-  const mat = new THREE.MeshStandardMaterial({
-    map: createTerrainTexture(),
+  const terrainTex = createTerrainTexture();
+  const wetnessTex = initWetSand();
+
+  const wuv = vec2(
+    positionWorld.x.sub(WET_MIN_X).div(WET_MAX_X - WET_MIN_X),
+    positionWorld.z.sub(WET_MIN_Z).div(WET_MAX_Z - WET_MIN_Z)
+  );
+  const inWetBounds = step(0.0, wuv.x).mul(step(wuv.x, 1.0)).mul(step(0.0, wuv.y)).mul(step(wuv.y, 1.0));
+  const wetness = texture(wetnessTex, wuv.clamp(0.002, 0.998)).r.mul(inWetBounds);
+
+  const mat = new MeshStandardNodeMaterial({
     normalMap: createGrainNormalTexture(),
     normalScale: new THREE.Vector2(0.75, 0.75),
-    vertexColors: true,
     flatShading: false,
-    roughness: 1,
   });
+  // Surface sheen drains fast while remaining pore darkening tapers off softly
+  const wetSoft = wetness.mul(wetness).mul(wetness.mul(-2.0).add(3.0));
+  const surfaceSheen = smoothstep(0.45, 0.95, wetness);
+  const baseCol = texture(terrainTex, uv()).rgb.mul(attribute('color', 'vec3'));
+  mat.colorNode = baseCol.mul(mix(vec3(1.0, 1.0, 1.0), vec3(0.68, 0.59, 0.47), wetSoft));
+  mat.roughnessNode = mix(1.0, 0.65, surfaceSheen);
   return new THREE.Mesh(geo, mat);
 }
