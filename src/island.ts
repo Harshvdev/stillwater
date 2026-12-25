@@ -36,15 +36,19 @@ export function groundHeight(x: number, z: number): number {
   const d = r / coastRadius(theta);
 
   // wavy grass/sand boundary so the shoreline isn't a perfect ring;
-  // extra-thin sand toward the screen's top/left (theta near PI)
+  // slightly thinner sand toward the screen's top/left (theta near PI),
+  // capped so the beach never collapses into a steep cliff
   const topLeft = Math.max(0, Math.cos(theta - Math.PI));
-  const dStart = 0.86 + 0.05 * Math.sin(theta * 3 + 1.7) + 0.03 * Math.sin(theta * 7 + 0.4) + 0.09 * topLeft * topLeft;
+  const dStart = Math.min(
+    0.89,
+    0.84 + 0.04 * Math.sin(theta * 3 + 1.7) + 0.025 * Math.sin(theta * 7 + 0.4) + 0.05 * topLeft * topLeft
+  );
 
-  const grass = 2.6 - 0.9 * smooth(0.0, dStart * 0.75, d); // 2.6 -> 1.7
-  const sand = 1.7 - 1.35 * smooth(dStart, 1.0, d); // 1.7 -> 0.35
+  const grass = 2.6 - 1.2 * smooth(0.0, dStart, d); // 2.6 -> 1.4
+  const sand = 1.4 - 1.05 * smooth(dStart, 1.0, d); // 1.4 -> 0.35
   const seabed = 0.35 - 7.5 * smooth(1.0, 1.8, d); // 0.35 -> -7.15
 
-  if (d < dStart * 0.75) return grass;
+  if (d < dStart) return grass;
   if (d < 1.0) return sand;
   return seabed;
 }
@@ -57,6 +61,12 @@ export function isUnderwater(x: number, z: number): boolean {
 export function isSand(x: number, z: number): boolean {
   const h = groundHeight(x, z);
   return h > 0.15 && h <= 1.15;
+}
+
+// smooth 0..1 mask inside the sand band so deformation never pulls grass or seabed
+export function sandWeight(x: number, z: number): number {
+  const h = groundHeight(x, z);
+  return smooth(0.15, 0.35, h) * (1 - smooth(0.95, 1.15, h));
 }
 
 // sand deformation registers a sampler here so surfaceHeight() can include it
@@ -144,32 +154,33 @@ function grassColor(x: number, z: number): [number, number, number] {
   return [Math.max(0, Math.min(255, g[0])), Math.max(0, Math.min(255, g[1])), Math.max(0, Math.min(255, g[2]))];
 }
 
-// sand texture: warm golden base with wavy ripple streaks + speckle grain,
-// mirroring the style of grassColor and references/sand.png
+// sand texture: natural warm golden beach sand with subtle wind ripples
+// and crisp grain variation (no chunky stripes or blurry blotches)
 function sandColor(x: number, z: number): [number, number, number] {
   const i = (x + 130) * PX, j = (z + 130) * PX;
-  const ci = Math.floor(i / 2), cj = Math.floor(j / 2);
-  const r = hs(ci, cj, 21);
-  const n1 = vn(i * 0.012, j * 0.012, 6);
-  const n2 = vn(i * 0.05, j * 0.05, 7);
-  // diagonal wavy ripple ridges: phase warped by low-freq noise
-  const warp = vn(i * 0.01 + 40, j * 0.01, 9) * 6.0;
-  const ripplePhase = (i * 0.045 + j * 0.11) + warp;
-  const ripple = Math.abs(Math.sin(ripplePhase * Math.PI)); // 0..1 ridge lines
-  const ridge = Math.pow(ripple, 3.0); // thin dark lines
+  const r = hs(Math.floor(i), Math.floor(j), 21);
+  const r2 = hs(Math.floor(i * 0.5), Math.floor(j * 0.5), 27);
+  const n1 = vn(i * 0.01, j * 0.01, 6);
+  const n2 = vn(i * 0.045, j * 0.045, 7);
+  const n3 = vn(i * 0.16, j * 0.16, 15);
+  // subtle, wide-spaced wind ripples warped softly by low-freq noise
+  const warp = vn(i * 0.008 + 40, j * 0.008, 9) * 5.0;
+  const ripplePhase = (i * 0.025 + j * 0.055) + warp;
+  const ripple = Math.sin(ripplePhase * Math.PI) * 0.5 + 0.5;
+  const ridge = Math.pow(ripple, 2.2);
   let s: [number, number, number] = [
-    236 + 14 * n1 + (r - 0.5) * 8,
-    206 + 16 * n1 + (r - 0.5) * 8,
-    148 + 12 * n2 + (r - 0.5) * 6,
+    235 + 11 * (n1 - 0.5) + 7 * (n2 - 0.5) + 6 * (n3 - 0.5) + (r - 0.5) * 14,
+    211 + 10 * (n1 - 0.5) + 7 * (n2 - 0.5) + 5 * (n3 - 0.5) + (r - 0.5) * 13,
+    162 + 9 * (n1 - 0.5) + 6 * (n2 - 0.5) + 5 * (n3 - 0.5) + (r - 0.5) * 12,
   ];
-  s[0] -= 12 * ridge;
-  s[1] -= 30 * ridge;
-  s[2] -= 44 * ridge;
-  const dry = vn(i * 0.008 + 3, j * 0.008, 12);
-  if (dry > 0.62) { const k = Math.min(1, (dry - 0.62) * 4); s[0] += 10 * k; s[1] += 4 * k; s[2] -= 4 * k; }
-  if (r > 0.93) { s[0] += 12; s[1] += 10; s[2] += 6; } else if (r < 0.07) { s[0] -= 14; s[1] -= 12; s[2] -= 8; }
-  const f = hs(ci, cj, 31);
-  if (f > 0.9985) return [250, 246, 230];
+  // gentle ripple shading instead of dark brown stripes
+  s[0] -= 6 * ridge;
+  s[1] -= 10 * ridge;
+  s[2] -= 13 * ridge;
+  // subtle bright/dark quartz & mineral specks
+  if (r > 0.90) { s[0] += 13; s[1] += 12; s[2] += 10; }
+  else if (r < 0.09) { s[0] -= 14; s[1] -= 13; s[2] -= 11; }
+  if (r2 > 0.96) { s[0] += 8; s[1] += 7; s[2] += 6; }
   return [Math.max(0, Math.min(255, s[0])), Math.max(0, Math.min(255, s[1])), Math.max(0, Math.min(255, s[2]))];
 }
 
@@ -226,8 +237,8 @@ function tileNoise(x: number, y: number, period: number, s: number): number {
   return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
 }
 
-// fine grain + micro-ripple relief. The baked albedo only varies colour, so
-// without this the surface has no micro-shading and reads as flat paint.
+// fine granular sand relief dominated by crisp high-frequency grains
+// so the surface reads like dry sand up close instead of smooth blobs.
 function createGrainNormalTexture(): THREE.DataTexture {
   const S = 512;
   const height = new Float32Array(S * S);
@@ -235,16 +246,16 @@ function createGrainNormalTexture(): THREE.DataTexture {
     for (let x = 0; x < S; x++) {
       const u = x / S;
       const v = y / S;
-      let n = 0.5 * tileNoise(u * 8, v * 8, 8, 51);
-      n += 0.3 * tileNoise(u * 32, v * 32, 32, 52);
-      n += 0.16 * tileNoise(u * 128, v * 128, 128, 53);
-      n += 0.06 * hs(x, y, 54);
+      let n = 0.14 * tileNoise(u * 12, v * 12, 12, 51);
+      n += 0.22 * tileNoise(u * 48, v * 48, 48, 52);
+      n += 0.34 * tileNoise(u * 160, v * 160, 160, 53);
+      n += 0.30 * hs(x, y, 54);
       height[y * S + x] = n;
     }
   }
 
   const data = new Uint8Array(S * S * 4);
-  const strength = 2.6;
+  const strength = 3.2;
   for (let y = 0; y < S; y++) {
     for (let x = 0; x < S; x++) {
       const l = height[y * S + ((x - 1 + S) % S)];
@@ -286,15 +297,23 @@ export function createIsland(): THREE.Mesh {
     const z = pos.getZ(i);
     pos.setY(i, groundHeight(x, z));
   }
-  // sand deformation rewrites vertex Y every frame
+  // sand deformation rewrites vertex Y, normals, and tint locally
   pos.setUsage(THREE.DynamicDrawUsage);
+  const colors = new Float32Array(pos.count * 3);
+  colors.fill(1);
+  const colorAttr = new THREE.BufferAttribute(colors, 3);
+  colorAttr.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('color', colorAttr);
+
   geo.computeVertexNormals();
+  (geo.attributes.normal as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
 
   const mat = new THREE.MeshStandardMaterial({
     map: createTerrainTexture(),
     normalMap: createGrainNormalTexture(),
-    normalScale: new THREE.Vector2(0.55, 0.55),
-    flatShading: true,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    vertexColors: true,
+    flatShading: false,
     roughness: 1,
   });
   return new THREE.Mesh(geo, mat);

@@ -45,7 +45,7 @@ async function main() {
   player.position.set(0, 2.6, 0);
   scene.add(player);
 
-  const sand = createSandDeform(island);
+  const sand = createSandDeform(island, scene);
 
   initInput();
 
