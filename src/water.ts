@@ -13,13 +13,6 @@ function smoothstepJS(a: number, b: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-export const waveControls = {
-  paused: false,
-  amplitude: 1.0,
-  speed: 1.0,
-  level: 0.0,
-};
-
 // Exact CPU mirror of the water vertex wave height so wet sand reacts
 // strictly where water physically rises over the shore.
 export function waterHeightAt(x: number, z: number, t: number): number {
@@ -37,9 +30,9 @@ export function waterHeightAt(x: number, z: number, t: number): number {
     + Math.sin(ph2) * 0.5 * (chopMask * 0.75 + 0.25)
     + Math.sin(ph3) * 0.22 * chopMask;
   waveH += Math.sin(ph1 * 2.0) * 0.18 * shallowF * chopMask;
-  const amp = (shallowF * 0.7 + 1.0) * 0.3 * waveControls.amplitude;
+  const amp = (shallowF * 0.7 + 1.0) * 0.3;
   const beachMask = smoothstepJS(-0.25, 0.15, d);
-  return waveControls.level + waveH * amp * beachMask;
+  return waveH * amp * beachMask;
 }
 
 function createDepthTexture(): THREE.DataTexture {
@@ -106,8 +99,6 @@ export function createWater(): THREE.Mesh {
   (window as any).__depthTex = depthTex;
   (window as any).__groundHeight = groundHeight;
   const uTime = uniform(0);
-  const uAmp = uniform(1.0);
-  const uLevel = uniform(0.0);
 
   const mat = new MeshBasicNodeMaterial();
   mat.transparent = true;
@@ -147,11 +138,11 @@ export function createWater(): THREE.Mesh {
     .add(sin(ph2).mul(0.5).mul(chopMask.mul(0.75).add(0.25)))
     .add(sin(ph3).mul(0.22).mul(chopMask));
   waveH = waveH.add(sin(ph1.mul(2.0)).mul(0.18).mul(shallowF).mul(chopMask));
-  const amp = shallowF.mul(0.7).add(1.0).mul(0.3).mul(uAmp);
+  const amp = shallowF.mul(0.7).add(1.0).mul(0.3);
   // smooth ramp across the shoreline so adjacent vertices move together
   const beachMask = smoothstep(-0.25, 0.15, bedDepthLocal);
   mat.positionNode = positionLocal.add(
-    vec3(0, uLevel.add(waveH.mul(amp).mul(beachMask)), 0)
+    vec3(0, waveH.mul(amp).mul(beachMask), 0)
   );
 
   mat.colorNode = Fn(() => {
@@ -258,13 +249,9 @@ export function createWater(): THREE.Mesh {
   geo.rotateX(-Math.PI / 2);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.userData.uTime = uTime;
-  mesh.userData.uAmp = uAmp;
-  mesh.userData.uLevel = uLevel;
   return mesh;
 }
 
 export function updateWater(water: THREE.Mesh, t: number): void {
   (water.userData.uTime as { value: number }).value = t;
-  (water.userData.uAmp as { value: number }).value = waveControls.amplitude;
-  (water.userData.uLevel as { value: number }).value = waveControls.level;
 }
