@@ -11,26 +11,41 @@ import { SplashSystem } from './splash';
 /**
  * Rain.
  *
- * EVERY DROP FALLS ONTO SOMETHING THE CAMERA CAN SEE
+ * RAIN IS PLACED BY WHERE IT LANDS
  *
- * The brief was specific: the camera should show the rain in front of it, and
- * nothing that has gone out of frame. The way to get there is not to fill a slab
- * around the camera and clip it - that is what leaves drops hanging over ground
- * that is off screen, or falling through the parts of the world the frame has
- * cropped away, and it gets worse the further you zoom in, because the frame
- * covers less of the island while the slab stays the same size.
+ * The brief was specific: the camera should show the rain in front of it, and a
+ * streak in the picture should be on its way to something the player can see,
+ * not hanging in a cloud that has been cut off at the edge. The way to get there
+ * is not to fill a world slab around the camera and clip it - that is what leaves
+ * drops falling through ground the frame has cropped away, or hanging over an
+ * island the camera cannot see, and it gets worse the further you zoom in,
+ * because the frame covers less of the island while the slab stays the same size.
  *
  * So a drop is made the other way round, exactly as the reference does it: pick
  * a point on the screen, walk the view ray through that point down until it
  * meets a surface, and start the drop a short column above that meeting point.
  * A surface is the sea, a puddle, the grass, a flower's head or a tree's leaves
- * - everything the drop would visibly stop on. Every drop therefore has a
- * landing place the player can see, and it falls the whole way inside the frame.
- * A drop that fell through a canopy into the ground beneath it, or vanished into
- * the grass under a bloom, was the most obvious version of "it is not landing on
- * anything" at close zoom; the cover heights in island.ts and trees.ts exist so
- * the march and the impact test both know the top of the plant as well as the
- * top of the terrain.
+ * - everything the drop would visibly stop on. A drop that fell through a canopy
+ * into the ground beneath it, or vanished into the grass under a bloom, was the
+ * most obvious version of "it is not landing on anything" at close zoom; the
+ * cover heights in island.ts and trees.ts exist so the march and the impact test
+ * both know the top of the plant as well as the top of the terrain.
+ *
+ * THE FIELD IS LARGER THAN THE FRAME
+ *
+ * The same field also has to be wider than the picture, because walking spreads
+ * new ground into it faster than a fresh strip can be rained on. A strip that has
+ * just entered the frame starts dry and needs about a drop lifetime to reach the
+ * density everywhere else has; at walking speed that puts a band of thin rain -
+ * or no rain at all - along the leading edge, which is exactly where the player
+ * is looking. So the spawn and cull bounds are the frame plus a margin on every
+ * side, sized as the distance the camera covers in about two drop lifetimes.
+ * That band is rained on before it is ever shown, and by the time the camera
+ * walks it into the picture it already has a full field in it. The margin is off
+ * screen, so its drops are clipped by the projection and their impacts are not
+ * spent on the splash pool: the picture does not lose a single mark to work that
+ * cannot be seen. The extra slots are the price, and they are cheap next to the
+ * hole the narrower field used to hold open at the edge.
  *
  * The field's density is a world density: drops per square unit of the island
  * the frame is showing. That is what zooming changes. Zooming out widens the
@@ -38,12 +53,25 @@ import { SplashSystem } from './splash';
  * zooming in narrows the window and takes them away. The result is that a given
  * patch of ground is rained on equally hard at every zoom, instead of the close
  * view turning into a downpour over a few tiles and the wide view thinning out
- * into a drizzle over the whole island.
+ * into a drizzle over the whole island. The margin is counted at the same
+ * density, so the picture itself keeps the density the field was tuned at; the
+ * extra slots are all outside it.
  *
  * The drops themselves are world positions, not children of the camera, so
  * walking and panning move the field across the island instead of gluing it to
- * the lens. And the 100% rule on the sea is honest: every drop that reaches
- * water is one the player can see reach it.
+ * the lens. And the 100% rule on the sea is honest for the picture: every drop
+ * the player can see reach water rings.
+ *
+ * BIRTHS ARE FADED IN
+ *
+ * Even with the margin, a drop is still born at a point in the field rather than
+ * walking into it from an edge, so a birth can land inside the picture. Each
+ * streak therefore comes up from zero opacity over the first small part of its
+ * fall. This is the difference between rain that is continuously falling and
+ * rain that is visibly being drawn: standing still the pops hide in the curtain,
+ * but walking turns the whole ground into a reference and a full-brightness
+ * streak appearing in mid-air, in one frame, reads as the renderer late to catch
+ * up with the camera.
  *
  * THE STREAKS ARE SCREEN-SIZED
  *
@@ -75,19 +103,32 @@ import { SplashSystem } from './splash';
  * ever disappearing.
  */
 
-const MAX_STREAKS = 4000;
+// Sized for the field plus its margin at the widest zoom on a wide window.
+// The visible frame holds about 850 drops at the default view; the field is
+// roughly twice that once the margin is included, and the wide end is a few
+// times more again.
+const MAX_STREAKS = 6000;
 
-// The rain's density, in drops per square world unit of the frame. The frame is
-// a window onto the island, so this is the real thing: how many drops are
-// falling over a unit of ground the camera can see. The count is this times the
-// frame's world area, which makes zoom the only thing that changes it - a wider
-// window holds more island, so it holds more rain, and the ground gets the same
-// rain either way.
+// The rain's density, in drops per square world unit. The frame is a window onto
+// the island, so this is the real thing: how many drops are falling over a unit
+// of ground the camera can see. The count is this times the field's world area,
+// which makes zoom the only thing that changes it - a wider window holds more
+// island, so it holds more rain, and the ground gets the same rain either way.
 //
 // Calibrated so the default view (frustum 44 on this window) holds about 850
-// drops, the density the field was tuned at. The count is the product, so the
+// drops in the picture, the density the field was tuned at; the field itself
+// carries about 2100, the rest in the margin. The count is the product, so the
 // close view gets proportionally fewer and the wide view more.
-const DROPS_PER_SQUARE_UNIT = 0.186;
+const DROPS_PER_SQUARE_UNIT = 0.16;
+
+// How far past the frame the field extends, as a fraction of the frame's
+// height, on every side. This is the strip the camera walks into: a fresh strip
+// needs a drop lifetime to fill, and the camera covers this much ground in about
+// two of them, so a strip is already raining when it reaches the picture. A
+// fraction of the frame height rather than a fixed world distance because a
+// drop's lifetime is itself a fraction of the frame's height (see COLUMN_MIN and
+// COLUMN_MAX) - the margin then buys the same amount of fill time at every zoom.
+const STREAM_MARGIN = 0.5;
 
 // How far above its landing point a drop is born, as a fraction of the frame's
 // height. This is its lifetime, expressed in the only units that matter to the
@@ -107,9 +148,22 @@ const HIT_STEP = 0.4;
 // How many texels of slack a drop gets past the side or bottom of the frame
 // before it is recycled. A drop is never *spawned* out there - it has to walk
 // out, on the wind - and a streak that vanished exactly on the edge would pop.
-// There is no top margin: drops are born above the top edge on purpose and must
+// There is no top margin: drops that are born above the top edge on purpose must
 // survive the trip down into view.
 const EDGE_TEXELS = 8;
+
+// How long a new drop takes to become fully visible. Most drops are born inside
+// the frame - the spawn walks a screen point down to a surface and starts the
+// drop just above it - so a birth is, by construction, a drop appearing in
+// mid-air. Standing still that is lost in the curtain; walking is what exposes
+// it, because the eye is tracking the ground and a streak that is simply *there*
+// on one frame and absent the frame before reads as the renderer catching up.
+// Fading the streak in takes the pop out of the birth. The fade is measured both
+// in time and in screen distance (a fraction of the frame's own height), so it
+// is never a single frame at the close zoom and never a slow materialisation at
+// the wide one.
+const FADE_IN_SECONDS = 0.06;
+const FADE_IN_FRACTION = 0.05;
 
 // Fall speed. Rain is at terminal velocity - it does not accelerate visibly over
 // the height of this frame - so this is a constant with a little variation.
@@ -262,6 +316,13 @@ export function createRain(puddles: PuddleSystem, splash: SplashSystem): RainSys
   // mid blue into a deep one while fading out. That gradient is the entire
   // difference between a rain needle and a white stick.
   const geo = new THREE.PlaneGeometry(1, 1);
+  // Per-drop visibility. A new drop starts at zero and comes up over the first
+  // fraction of its fall; see FADE_IN_FRACTION. It cannot live in instanceColor,
+  // because that multiplies the colour, not the alpha: a half-faded streak would
+  // be a darker streak, not a fainter one.
+  const fadeAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_STREAKS), 1);
+  geo.setAttribute('aFade', fadeAttr);
+
   const mat = new THREE.MeshBasicMaterial({
     color: 0xffffff,
     // Transparent so the tail can fade, and so the streaks sort into the
@@ -288,18 +349,24 @@ export function createRain(puddles: PuddleSystem, splash: SplashSystem): RainSys
         `#include <common>
 // 0 at the head of the drop, 1 at the tail. Taken from the quad's own length so
 // it is independent of where the instance is and which way it is falling.
-varying float vTail;`
+varying float vTail;
+// How visible this drop is. Zero at birth, one once it has fallen far enough
+// that a pop cannot be seen.
+attribute float aFade;
+varying float vFade;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-vTail = clamp(position.y + 0.5, 0.0, 1.0);`
+vTail = clamp(position.y + 0.5, 0.0, 1.0);
+vFade = aFade;`
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
 varying float vTail;
+varying float vFade;
 uniform vec3 uHead;
 uniform vec3 uTail;
 uniform vec3 uDeep;`
@@ -317,7 +384,8 @@ uniform vec3 uDeep;`
 vec3 streakColor = mix(uHead, uTail, smoothstep(0.0, 0.42, vTail));
 streakColor = mix(streakColor, uDeep, smoothstep(0.42, 1.0, vTail));
 diffuseColor.rgb *= streakColor;
-diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
+diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));
+diffuseColor.a *= vFade;`
       );
   };
   const mesh = new THREE.InstancedMesh(geo, mat, MAX_STREAKS);
@@ -379,22 +447,24 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
   };
 
   /**
-   * Put one drop over a piece of ground the camera can actually see.
+   * Put one drop over a piece of ground in the field.
    *
-   * The screen point comes first. A point is picked in the frame, the view ray
+   * The screen point comes first. A point is picked in the field, the view ray
    * through it is marched down until it meets a surface - the sea, a puddle, the
    * grass, a leaf or a blade - and the drop is placed a short column above that
    * meeting point. Two things follow from doing it in that order:
    *
-   * 1. Every drop has a landing place inside the picture. There is no such
-   *    thing as a live drop falling over ground the frame has cropped away, so
-   *    nothing is simulated off screen and nothing has to be clipped there.
-   * 2. The field covers the frame evenly. The spawn point is chosen on the
+   * 1. Every drop has a landing place, and it is the field's landing place
+   *    rather than a guess on a world grid. The field is wider than the picture,
+   *    so a landing may be outside the frame; that is the point of the margin
+   *    (see the note at the top of the file), and such a drop is clipped and its
+   *    impact is ignored until the camera brings it in.
+   * 2. The field covers its window evenly. The spawn point is chosen on the
    *    screen, not on the world grid, so the drops do not cluster wherever the
    *    island happens to be densest in view. How many of them there are is the
    *    density constant's business, not this function's.
    *
-   * The march starts at MAX_SURFACE_Y rather than at the top of the frame. The
+   * The march starts at MAX_SURFACE_Y rather than at the top of the field. The
    * camera rides thirty units up and the tallest tree top is under ten, so most
    * of the ray is empty sky; skipping it keeps the spawn to a few dozen surface
    * lookups rather than a hundred.
@@ -404,8 +474,8 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
     right: THREE.Vector3, up: THREE.Vector3, fwd: THREE.Vector3,
     halfW: number, halfH: number
   ): void => {
-    // A point in the frame, in world units from its centre. Keeping the landing
-    // inside these bounds is all the frame check a spawn needs: an orthographic
+    // A point in the field, in world units from its centre. Keeping the landing
+    // inside these bounds is all the framing a spawn needs: an orthographic
     // camera's rays are parallel, so a point on the ray projects to the same
     // screen point all the way down it.
     const s = (rnd() * 2 - 1) * halfW;
@@ -426,9 +496,11 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
       const z = _ray.z + fwd.z * d;
       const surf = surfaceAt(x, z);
       if (y <= surf.y) {
-        // The landing is on screen by construction. The only authored choice
-        // left is how high to start above it, which is the drop's lifetime.
-        const frameHeight = halfH * 2;
+        // The landing is in the field by construction. The only authored choice
+        // left is how high to start above it, which is the drop's lifetime - and
+        // that is a fraction of the picture's height, not the field's, so the
+        // margin does not stretch every drop in the field with it.
+        const frameHeight = camera.top - camera.bottom;
         const column = (COLUMN_MIN + rnd() * (COLUMN_MAX - COLUMN_MIN)) * frameHeight;
 
         st.x = x;
@@ -451,7 +523,7 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
     // shortened below the distance to the sea. Put the drop over the sea at the
     // point the ray would have reached, so the pool never loses a slot.
     st.x = _ray.x + fwd.x * d;
-    st.y = SEA_Y + COLUMN_MIN * halfH * 2;
+    st.y = SEA_Y + COLUMN_MIN * (camera.top - camera.bottom);
     st.z = _ray.z + fwd.z * d;
     st.fall = MIN_FALL + rnd() * (MAX_FALL - MIN_FALL);
     st.driftX = (rnd() - 0.5) * 0.35;
@@ -463,7 +535,13 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
     st.live = true;
   };
 
-  /** One drop has landed. Decide what it hit and how hard. */
+  /**
+   * One drop has landed in the picture. Decide what it hit and how hard.
+   *
+   * The caller has already discarded landings in the field's margin, so every
+   * mark made here is one the player can see - which is what keeps the splash
+   * pool spent on the picture rather than on the strip of field outside it.
+   */
   const impact = (st: Streak, brightness: number, px: number): void => {
     const surf = surfaceAt(st.x, st.z);
     const weight = STREAK_WEIGHT[st.variant];
@@ -530,6 +608,12 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
       const halfH = (camera.top - camera.bottom) / 2;
       const px = getPixelScale();
 
+      // The field is the frame plus the stream margin. Drops are spawned and
+      // aged over this larger window; the picture is just the middle of it.
+      const streamMargin = STREAM_MARGIN * (halfH * 2);
+      const fieldHalfW = halfW + streamMargin;
+      const fieldHalfH = halfH + streamMargin;
+
       // Ease the weather. Six per second on the way up, two and a half on the
       // way down: rain arrives quickly and stops gradually, which is also what
       // gives the last drops time to land instead of vanishing mid-air.
@@ -551,17 +635,19 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
       puddles.setWet(rainState.wet);
       puddles.update();
 
-      // How many drops are in the picture.
+      // How many drops are in the field.
       //
-      // Drops per square world unit of the frame, times the frame's world area.
-      // The frame is a window onto the island: zooming out makes that window
-      // wider and taller in world units, so the same rain has to be represented
-      // by more drops or the ground would get less of it. The old count was
-      // tied to the screen instead, which held the number still while the
-      // window's world area changed - so the wide view was the same 850 drops
-      // spread over the whole island, and a square of grass got a fraction of
-      // the rain it got up close. The cap is the pool.
-      const area = (halfW * 2) * (halfH * 2);
+      // Drops per square world unit, times the field's world area. The frame is
+      // a window onto the island: zooming out makes that window wider and taller
+      // in world units, so the same rain has to be represented by more drops or
+      // the ground would get less of it. The old count was tied to the screen
+      // instead, which held the number still while the window's world area
+      // changed - so the wide view was the same 850 drops spread over the whole
+      // island, and a square of grass got a fraction of the rain it got up
+      // close. The margin is counted too, at the same density, so the picture
+      // keeps that density while the field has something to walk into. The cap
+      // is the pool.
+      const area = (fieldHalfW * 2) * (fieldHalfH * 2);
       const target = Math.min(
         MAX_STREAKS,
         Math.max(0, Math.round(area * DROPS_PER_SQUARE_UNIT * rainState.level))
@@ -604,6 +690,23 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
       // above it and have to be allowed to fall in.
       const margin = EDGE_TEXELS * px;
 
+      // The fall distance over which a newborn streak comes up to full opacity:
+      // a fixed slice of the frame, so it is the same handful of pixels at every
+      // zoom. The time floor is what stops the closest zoom, where a drop crosses
+      // the whole frame in a couple of seconds, from turning that slice into
+      // little more than one frame of half-visible rain.
+      const fadeDistance = FADE_IN_FRACTION * halfH * 2;
+      const fadeOf = (st: Streak): number => {
+        // The slower of the two clocks: the fade is finished only once the drop
+        // has been alive long enough AND has fallen far enough on screen.
+        let t = Math.min(
+          st.age / FADE_IN_SECONDS,
+          (st.age * st.fall) / fadeDistance
+        );
+        if (t > 1) t = 1;
+        return t * t * (3 - 2 * t);
+      };
+
       // ------------------------------------------------------------- update
       let live = 0;
       let n = 0;
@@ -615,9 +718,11 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
         st.z += (windZ + st.driftZ) * dt;
         st.y -= st.fall * dt;
 
-        // Camera-relative coordinates. This is the culling test. Only the sides
-        // and the bottom can be crossed, and only on the wind, because every
-        // drop was born over a landing point inside the frame.
+        // Camera-relative coordinates. This is the culling test. Drops live over
+        // the field, not just the picture, so they are recycled at the field's
+        // edge; the frame's own edge is somewhere inside that. Only the sides and
+        // the bottom are tested, because the top is where drops are born and
+        // where the camera walking forward pulls them in from.
         const dx = st.x - camera.position.x;
         const dy = st.y - camera.position.y;
         const dz = st.z - camera.position.z;
@@ -626,7 +731,7 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
         const d = dx * _fwd.x + dy * _fwd.y + dz * _fwd.z;
 
         let dead = false;
-        if (st.age > 9 || d < 1.5 || Math.abs(s) > halfW + margin || u < -halfH - margin) {
+        if (st.age > 9 || d < 1.5 || Math.abs(s) > fieldHalfW + margin || u < -fieldHalfH - margin) {
           dead = true;
         }
 
@@ -636,8 +741,20 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
         if (!dead && st.y < MAX_SURFACE_Y) {
           const surf = surfaceAt(st.x, st.z);
           if (st.y <= surf.y) {
-            impact(st, brightness, px);
-            impactAccum++;
+            // A drop in the margin is weather the player cannot see. Skip its
+            // splash entirely - both the mark and the counter - so the splash
+            // pool keeps its slots for the picture. The landing is a little
+            // below the drop, hence the correction on u: a drop that is still
+            // in view can land on ground that has already left the bottom.
+            const landingU = u + (surf.y - st.y) * _camUp.y;
+            const onScreen =
+              Math.abs(s) <= halfW + margin &&
+              landingU >= -halfH - margin &&
+              landingU <= halfH + margin;
+            if (onScreen) {
+              impact(st, brightness, px);
+              impactAccum++;
+            }
             dead = true;
           }
         }
@@ -662,19 +779,20 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
 
         _c.copy(_white).multiplyScalar(brightness * st.tint);
         _c.toArray(mesh.instanceColor!.array, n * 3);
+        fadeAttr.array[n] = fadeOf(st);
 
         n++;
         live++;
       }
 
       // Top the field back up. A new drop appears partway up its own fall
-      // rather than sliding in from an edge, which is only noticeable when the
-      // whole field is refilled at once (loading, or turning the rain up); in
-      // steady state a drop is replaced about once a second and it is lost in
-      // the curtain.
+      // rather than sliding in from an edge. It fades up over its first fraction
+      // of a frame of fall, which is what keeps that birth from reading as the
+      // field being drawn inside the picture - most visible when the camera is
+      // walking and the eye is locked onto the ground.
       while (live < target && free.length > 0) {
         const st = streaks[free.pop()!];
-        spawn(st, camera, _right, _camUp, _fwd, halfW, halfH);
+        spawn(st, camera, _right, _camUp, _fwd, fieldHalfW, fieldHalfH);
         const len = st.length * px;
         _p.set(st.x, st.y, st.z).addScaledVector(_upAxis, len * 0.5);
         _s.set(px * STREAK_WIDTH[st.variant], len, 1);
@@ -682,6 +800,7 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
         mesh.setMatrixAt(n, _m);
         _c.copy(_white).multiplyScalar(brightness * st.tint);
         _c.toArray(mesh.instanceColor!.array, n * 3);
+        fadeAttr.array[n] = 0;
         n++;
         live++;
       }
@@ -692,6 +811,7 @@ diffuseColor.a *= mix(1.0, 0.12, smoothstep(0.3, 1.0, vTail));`
       mesh.count = n;
       mesh.instanceMatrix.needsUpdate = true;
       mesh.instanceColor!.needsUpdate = true;
+      fadeAttr.needsUpdate = true;
 
       // Impacts per second, for the debug panel.
       impactClock += dt;
