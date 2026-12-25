@@ -1,27 +1,13 @@
 import * as THREE from 'three';
-import { ISLAND_BOUNDS, sandWeight, surfaceHeight } from './island';
+import { groundHeight, sandWeight, surfaceHeight } from './island';
 import { getMoveInput } from './input';
 
 const SPEED = 6;
 const MAX_STEP = 0.9;
 const SAND_SINK = 0.12; // subtle sink into soft sand so the capsule feels heavy & grounded
-
-// Smooth oval deep-water movement boundary around the island so the player
-// glides smoothly along a clean curve instead of snagging on coastline notches.
-const BOUND_CX = (ISLAND_BOUNDS.minX + ISLAND_BOUNDS.maxX) * 0.5;
-const BOUND_CZ = (ISLAND_BOUNDS.minZ + ISLAND_BOUNDS.maxZ) * 0.5;
-const BOUND_RX = (ISLAND_BOUNDS.maxX - ISLAND_BOUNDS.minX) * 0.5 - 6;
-const BOUND_RZ = (ISLAND_BOUNDS.maxZ - ISLAND_BOUNDS.minZ) * 0.5 - 6;
-
-function clampToOceanBoundary(x: number, z: number): [number, number] {
-  const dx = x - BOUND_CX;
-  const dz = z - BOUND_CZ;
-  const norm = Math.hypot(dx / BOUND_RX, dz / BOUND_RZ);
-  if (norm > 1) {
-    return [BOUND_CX + dx / norm, BOUND_CZ + dz / norm];
-  }
-  return [x, z];
-}
+// Keep resting ground depth at <= 1.35 (~67.5% of the 2.0-tall capsule) so even
+// when wave crests rise up the shore, the water stays at or below ~80% height.
+const MAX_WATER_DEPTH = 1.35;
 
 // Ground to the exact surface directly under the capsule center (taking the
 // max across a wide ring perched the capsule on slope lips and made it float).
@@ -83,6 +69,12 @@ export function createPlayer(): THREE.Group {
 const FORWARD = new THREE.Vector3(-1, 0, -1).normalize();
 const RIGHT = new THREE.Vector3(1, 0, -1).normalize();
 
+// Deflection angles used to slide smoothly along curved boundaries without
+// teleporting or snapping toward the island center.
+const SLIDE_ANGLES = [
+  15, -15, 30, -30, 45, -45, 60, -60, 75, -75,
+].map((deg) => (deg * Math.PI) / 180);
+
 let yVel = 0;
 
 export function updatePlayer(player: THREE.Group, dt: number): void {
@@ -91,27 +83,38 @@ export function updatePlayer(player: THREE.Group, dt: number): void {
     const move = new THREE.Vector3();
     move.addScaledVector(RIGHT, input.x);
     move.addScaledVector(FORWARD, input.y);
-    move.normalize().multiplyScalar(SPEED * dt);
+    const stepLen = SPEED * dt;
+    move.normalize().multiplyScalar(stepLen);
 
-    const [nx, nz] = clampToOceanBoundary(
-      player.position.x + move.x,
-      player.position.z + move.z
-    );
+    const curH = groundHeight(player.position.x, player.position.z);
+    const canMoveTo = (x: number, z: number): boolean => {
+      const nextH = groundHeight(x, z);
+      // Never step past MAX_WATER_DEPTH; if somehow already deeper, only allow shallower moves.
+      if (nextH < -MAX_WATER_DEPTH && nextH < curH) return false;
+      // Only enforce step-up blocking on land/shoreline.
+      if (-nextH < 0.2 && blockedByStep(player.position.y, x, z)) return false;
+      return true;
+    };
 
-    if (!blockedByStep(player.position.y, nx, nz)) {
+    const nx = player.position.x + move.x;
+    const nz = player.position.z + move.z;
+    if (canMoveTo(nx, nz)) {
       player.position.x = nx;
       player.position.z = nz;
     } else {
-      // Fallback: try each axis independently, still clamped to the smooth oval
-      const [tx, tz] = clampToOceanBoundary(player.position.x + move.x, player.position.z);
-      if (!blockedByStep(player.position.y, tx, tz)) {
-        player.position.x = tx;
-        player.position.z = tz;
-      }
-      const [ux, uz] = clampToOceanBoundary(player.position.x, player.position.z + move.z);
-      if (!blockedByStep(player.position.y, ux, uz)) {
-        player.position.x = ux;
-        player.position.z = uz;
+      // Try progressively wider deflected angles so the player slides smoothly
+      // along any curved boundary at a natural reduced speed (zero snapping).
+      for (let i = 0; i < SLIDE_ANGLES.length; i++) {
+        const a = SLIDE_ANGLES[i];
+        const cosA = Math.cos(a);
+        const sinA = Math.sin(a);
+        const sx = player.position.x + (move.x * cosA - move.z * sinA) * cosA;
+        const sz = player.position.z + (move.x * sinA + move.z * cosA) * cosA;
+        if (canMoveTo(sx, sz)) {
+          player.position.x = sx;
+          player.position.z = sz;
+          break;
+        }
       }
     }
 
